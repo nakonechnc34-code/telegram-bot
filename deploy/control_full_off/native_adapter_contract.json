@@ -1,0 +1,32 @@
+{
+  "routes/control.py": [
+    [
+      "def browser_session_kind(request):\n    \"\"\"Cookie recovery is opt-in and only accessible to same-origin browser JS.\"\"\"",
+      "def browser_session_kind(request):\n    \"\"\"Cookie recovery is opt-in and only accessible to same-origin browser JS.\"\"\"\n    from deploy.control_full_off.native_authority import is_private\n    if is_private(request):\n        return None"
+    ],
+    [
+      "async def control_user(request, *, session_digest=None):\n    if \"X-Wokker-Portal\"",
+      "async def control_user(request, *, session_digest=None):\n    from deploy.control_full_off.native_authority import is_private, private_user\n    if is_private(request):\n        return private_user(request, session_digest)\n    if \"X-Wokker-Portal\""
+    ],
+    [
+      "async def portal_guest_user(request):\n    from routes.portal_pilot",
+      "async def portal_guest_user(request):\n    from deploy.control_full_off.native_authority import is_private\n    if is_private(request):\n        return False\n    from routes.portal_pilot"
+    ],
+    [
+      "    if request.headers.get(\"Sec-Fetch-Site\") not in (None, \"same-origin\"):\n        return None, None, None",
+      "    from deploy.control_full_off.native_authority import is_private, private_form\n    if is_private(request):\n        return await private_form(request) or (None, None, None)\n    if request.headers.get(\"Sec-Fetch-Site\") not in (None, \"same-origin\"):\n        return None, None, None"
+    ]
+  ],
+  "routes/portal_control_mobile.py": [
+    [
+      "async def bound_user(request, nonce):\n    from routes.portal_pilot",
+      "async def bound_user(request, nonce):\n    from deploy.control_full_off.native_authority import is_private, private_user\n    if is_private(request):\n        user = private_user(request)\n        return user if user and user.get(\"control_client_kind\") == \"mobile\" and isinstance(nonce,str) and 1 <= len(nonce) <= 64 else None\n    from routes.portal_pilot"
+    ]
+  ],
+  "db.py": [
+    [
+      "    \"\"\"Возвращает asyncpg-пул. Параметр app — для совместимости.\"\"\"\n    return _async_pool",
+      "    \"\"\"Return the exact injected private module pool, or the legacy global pool.\"\"\"\n    from deploy.control_full_off.native_authority import pool_for\n    private = pool_for(app)\n    return private if private is not None else _async_pool"
+    ]
+  ]
+}

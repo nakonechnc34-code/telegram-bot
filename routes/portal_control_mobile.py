@@ -112,6 +112,10 @@ def _issue(secret, key, uid, kind="owner"):
 
 
 async def bound_user(request, nonce):
+    from deploy.control_full_off.native_authority import is_private, private_user
+    if is_private(request):
+        user = private_user(request)
+        return user if user and user.get("control_client_kind") == "mobile" and isinstance(nonce,str) and 1 <= len(nonce) <= 64 else None
     from routes.portal_pilot import primary_enabled
     if (request.method != "POST" or not primary_enabled(request)
             or not is_portal_same_origin(request) or not is_mobile_portal_session(request)

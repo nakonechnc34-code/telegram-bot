@@ -30,6 +30,9 @@ SESSION_COOKIE_NAMES = {"desktop": "wokker_control_resume_desktop", "mobile": "w
 
 def browser_session_kind(request):
     """Cookie recovery is opt-in and only accessible to same-origin browser JS."""
+    from deploy.control_full_off.native_authority import is_private
+    if is_private(request):
+        return None
     if "X-Wokker-Portal" in request.headers:
         return None  # Portal requests never mint or resume a legacy Control session.
     kind = request.headers.get("X-Control-Session")
@@ -194,6 +197,9 @@ async def portal_control_user(request):
 
 
 async def control_user(request, *, session_digest=None):
+    from deploy.control_full_off.native_authority import is_private, private_user
+    if is_private(request):
+        return private_user(request, session_digest)
     if "X-Wokker-Portal" in request.headers:
         from routes.portal_control_mobile import API_HEADER, CONTEXT_HEADER, bound_user
         if request.headers.getall("X-Wokker-Portal", []) == [API_HEADER]:
@@ -248,6 +254,9 @@ async def issue_portal_guest_session(request, user):
 
 
 async def portal_guest_user(request):
+    from deploy.control_full_off.native_authority import is_private
+    if is_private(request):
+        return False
     from routes.portal_pilot import primary_enabled
     if not primary_enabled(request) or request.query_string:
         return False
@@ -978,6 +987,9 @@ async def native_pdf_session(request):
     The non-authenticating session hint prevents a different tab's cookie from
     silently switching the account. All report authorization remains server-side.
     """
+    from deploy.control_full_off.native_authority import is_private, private_form
+    if is_private(request):
+        return await private_form(request) or (None, None, None)
     if request.headers.get("Sec-Fetch-Site") not in (None, "same-origin"):
         return None, None, None
     origin = request.headers.get("Origin")

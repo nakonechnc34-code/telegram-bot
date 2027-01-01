@@ -32,6 +32,26 @@ EMPLOYEE_UID=19002
 EMPLOYEE_SOCKET_DIR=Path("/run/wokker-employee-public")
 EMPLOYEE_RUNTIME_SHA="a357cc3e42877798a7d1c04f494b5974034e81354440facce935c3ecaa0e2314"
 EMPLOYEE_GUARD_SHA="881cb072a772cf3fac4bea1fe6ccbbf232c9a492d19f8a0c276edd1c12d6d9c5"
+DURABLE_STATE=Path("/mnt/wokker-db-secure/employee-entry-durable-v1")
+DURABLE_RUN=Path("/run/wokker-employee-durable-receipt")
+DURABLE_UNIT=Path("/etc/systemd/system/wokker-employee-entry.service")
+DURABLE_OPERATOR_SHA="8a606e9130e13c7890e3fa923b39df13422596f8b0cac9b906d48969719b6a85"
+DURABLE_UNIT_SHA="971f1f958c26b7b204d9cd5cd8b44ba88831c9cf0fa9eb5081186d32bda17b7e"
+DURABLE_RUNTIME_SHA="d2149358d6df7855d647615397bf0bbcb62179206738750e102e34b080f818f0"
+DURABLE_GUARD_SHA="881cb072a772cf3fac4bea1fe6ccbbf232c9a492d19f8a0c276edd1c12d6d9c5"
+DURABLE_OVERLAYS={"private_employee_launcher.py":"54afea3a0754ebe3fa1f04baee28820f4b6648fa51de8ba79bc1e393b70e96e8",
+    "portal_pilot.py":"e1b661a5e6bb59252441abeec6a9833ff882ae57581c91f2c427a50ba857a328",
+    "portal-pilot.js":"45e44df018fba1022719caccdfa423667d47f5910afdac0f69c4c5912e8dfb48",
+    "portal-mobile.js":"aa57b8d742f710203307c4e42022abc1107987f44ae3829ec834bdbd6a525f63"}
+DURABLE_FILES={
+ "/run/public_employee_durable_runtime.py":("public_employee_durable_runtime.py",DURABLE_RUNTIME_SHA),
+ "/run/public_proxy_guard_off.py":("public_proxy_guard_off.py",DURABLE_GUARD_SHA),
+ "/app/deploy/closed_portal_owner_off/private_employee_launcher.py":("private_employee_launcher.py",DURABLE_OVERLAYS["private_employee_launcher.py"]),
+ "/app/routes/portal_pilot.py":("portal_pilot.py",DURABLE_OVERLAYS["portal_pilot.py"]),
+ "/app/frontend/portal-pilot.js":("portal-pilot.js",DURABLE_OVERLAYS["portal-pilot.js"]),
+ "/app/frontend/portal-mobile.js":("portal-mobile.js",DURABLE_OVERLAYS["portal-mobile.js"])}
+DURABLE_MOUNTS={"/mnt/wokker-db-secure/socket":False,"/run/wokker-employee-receipt":False,str(EMPLOYEE_SOCKET_DIR):True,
+    **{x:False for x in DURABLE_FILES}}
 PUBLIC_NAMES={PUBLIC_NAME,EMPLOYEE_NAME}
 EMPLOYEE_MOUNTS={
  "/mnt/wokker-db-secure/socket":False,
@@ -130,6 +150,59 @@ def employee_socket_proof(mounts,expected_image):
     return dict(applied_sha256=hashlib.sha256(raw).hexdigest(),receipt_digest_from_applied=x["public_receipt_sha256"],
         receipt_metadata=[m.st_dev,m.st_ino,m.st_mtime_ns,m.st_size],directory_device=d.st_dev,directory_inode=d.st_ino,
         socket_device=s.st_dev,socket_inode=s.st_ino,acl_sha256=hashlib.sha256(da+sa).hexdigest())
+def durable_employee_socket_proof(mounts,expected_image,expected_id):
+    """Exact #1098 durable entry; never open either secret-bearing receipt."""
+    binds=[x for x in mounts if x["type"]=="bind"];tmp=[x for x in mounts if x["type"]=="tmpfs"]
+    need({x["destination"]:x["rw"] for x in binds}==DURABLE_MOUNTS and len(binds)==9
+         and tmp in ([],[dict(type="tmpfs",source="",destination="/tmp",rw=True)]))
+    src={x["destination"]:x["source"] for x in binds}
+    need(src["/mnt/wokker-db-secure/socket"]=="/mnt/wokker-db-secure/socket"
+         and src[str(EMPLOYEE_SOCKET_DIR)]==str(EMPLOYEE_SOCKET_DIR)
+         and src["/run/wokker-employee-receipt"]==str(DURABLE_RUN)
+         and all(src[dst]==str(DURABLE_STATE/name) for dst,(name,_) in DURABLE_FILES.items()))
+    ds=DURABLE_STATE.lstat();dr=DURABLE_RUN.lstat()
+    need(DURABLE_STATE.resolve()==DURABLE_STATE and stat.S_ISDIR(ds.st_mode) and ds.st_uid==0
+         and stat.S_IMODE(ds.st_mode)==0o700 and DURABLE_RUN.resolve()==DURABLE_RUN and stat.S_ISDIR(dr.st_mode)
+         and dr.st_uid==0 and dr.st_gid==EMPLOYEE_UID and stat.S_IMODE(dr.st_mode)==0o750)
+    sr=read_root_public(DURABLE_STATE/"state.json",0o600);state=json.loads(sr);plan=state["plan"]
+    need(set(state)=={"format","plan","plan_pin","approval_pin"} and state["format"]=="WOKKER_EMPLOYEE_DURABLE_ENTRY_STATE_V1"
+         and state["plan_pin"]==hashlib.sha256(json.dumps(plan,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+         and pin(state["approval_pin"]) and plan["format"]=="WOKKER_EMPLOYEE_DURABLE_ENTRY_REVIEW_V1"
+         and plan["scope"]=="DURABLE_EXISTING_EMPLOYEE_ENTRY_ONLY_NO_SALES_NO_MODULE_WRITES"
+         and plan["image_id"]==expected_image and plan["operator_sha256"]==DURABLE_OPERATOR_SHA
+         and plan["unit_sha256"]==DURABLE_UNIT_SHA and plan["runtime_source_sha256"]==DURABLE_RUNTIME_SHA
+         and plan["guard_source_sha256"]==DURABLE_GUARD_SHA and plan["overlay_source_sha256"]==DURABLE_OVERLAYS
+         and plan["owner_attested_successful_employee_login"] is plan["session_continuity"] is True
+         and plan["sales_public"] is plan["module_writes"] is False)
+    ar=read_root_public(DURABLE_STATE/"applied.json",0o600);ap=json.loads(ar)
+    need(set(ap)=={"format","plan_pin","session_continuity_preserved","sales_public","module_writes","checked_at"}
+         and ap["format"]=="WOKKER_EMPLOYEE_DURABLE_ENTRY_APPLIED_V1" and ap["plan_pin"]==state["plan_pin"]
+         and ap["session_continuity_preserved"] is True and ap["sales_public"] is ap["module_writes"] is False
+         and utc(ap["checked_at"])<=datetime.now(timezone.utc))
+    rr=read_root_public(DURABLE_RUN/"ready.json",0o600);ready=json.loads(rr)
+    need(set(ready)=={"plan_pin","container_id","socket_device","socket_inode"}
+         and ready["plan_pin"]==state["plan_pin"] and ready["container_id"]==expected_id)
+    need(hashlib.sha256(read_root_public(DURABLE_STATE/"employee_durable_operator.py",0o600,1000000)).hexdigest()==DURABLE_OPERATOR_SHA
+         and hashlib.sha256(read_root_public(DURABLE_UNIT,0o644,100000)).hexdigest()==DURABLE_UNIT_SHA
+         and all(hashlib.sha256(read_root_public(DURABLE_STATE/name,0o444,1000000)).hexdigest()==sha0 for _,(name,sha0) in DURABLE_FILES.items()))
+    # RUN/public.json and STATE/pilot-public.json hold session secrets.
+    # Check only attached RO receipt metadata; never open either file.
+    secret=DURABLE_RUN/"public.json";m=secret.lstat()
+    need(secret.resolve()==secret and stat.S_ISREG(m.st_mode) and m.st_uid==0 and m.st_gid==EMPLOYEE_UID
+         and stat.S_IMODE(m.st_mode)==0o440 and m.st_nlink==1 and 0<m.st_size<16000)
+    p=EMPLOYEE_SOCKET_DIR;d=p.lstat()
+    need(p.resolve()==p and stat.S_ISDIR(d.st_mode) and d.st_uid==d.st_gid==EMPLOYEE_UID and stat.S_IMODE(d.st_mode)==0o710)
+    da=os.getxattr(p,"system.posix_acl_access");need(len(da)==44)
+    tag,perm,proxy=struct.unpack_from("<HHI",da,12)
+    need(tag==2 and perm==1 and 0<proxy<2**32-1 and proxy!=EMPLOYEE_UID and da==acl(proxy,7,1))
+    sock=p/"portal.sock";s=sock.lstat();sa=os.getxattr(sock,"system.posix_acl_access")
+    need(set(y.name for y in p.iterdir())=={"portal.sock"} and stat.S_ISSOCK(s.st_mode)
+         and s.st_uid==s.st_gid==EMPLOYEE_UID and stat.S_IMODE(s.st_mode)==0o660 and sa==acl(proxy,6,6)
+         and (s.st_dev,s.st_ino)==(ready["socket_device"],ready["socket_inode"]))
+    return dict(state_sha256=hashlib.sha256(sr).hexdigest(),applied_sha256=hashlib.sha256(ar).hexdigest(),
+        ready_sha256=hashlib.sha256(rr).hexdigest(),receipt_metadata=[m.st_dev,m.st_ino,m.st_mtime_ns,m.st_size],
+        directory_device=d.st_dev,directory_inode=d.st_ino,socket_device=s.st_dev,socket_inode=s.st_ino,
+        acl_sha256=hashlib.sha256(da+sa).hexdigest())
 def profile(row,vault,expected_id,expected_image,expected_name):
     need(row["Id"]==ident(expected_id) and row["Image"]==image(expected_image)
          and row["Name"]==expected_name and re.fullmatch("/[A-Za-z0-9_.-]{1,120}",expected_name))
@@ -142,6 +215,7 @@ def profile(row,vault,expected_id,expected_image,expected_name):
          and h.get("IpcMode","") in ("","private","none") and h.get("UTSMode","") in ("","private")
          and not h.get("VolumesFrom") and not h.get("Links") and not h.get("ExtraHosts")
          and re.fullmatch("[1-9][0-9]*(?::[1-9][0-9]*)?",c["User"]))
+    durable=expected_name==EMPLOYEE_NAME and any(x["Destination"]=="/run/public_employee_durable_runtime.py" for x in row["Mounts"])
     public=expected_name in PUBLIC_NAMES
     public_dir=PUBLIC_SOCKET_DIR if expected_name==PUBLIC_NAME else EMPLOYEE_SOCKET_DIR
     public_uid=PUBLIC_UID if expected_name==PUBLIC_NAME else EMPLOYEE_UID
@@ -163,6 +237,8 @@ def profile(row,vault,expected_id,expected_image,expected_name):
         if t=="bind":
             if public and x["Source"]==str(public_dir):
                 need(dst==str(public_dir) and x["RW"] is True);source=str(public_dir)
+            elif durable and x["Source"]==str(DURABLE_RUN):
+                need(dst=="/run/wokker-employee-receipt" and x["RW"] is False);source=str(DURABLE_RUN)
             else:source=safe_source(x["Source"],vault)
         else:source=x.get("Source","");need(source=="")
         mounts.append(dict(type=t,source=source,destination=dst,rw=x["RW"]))
@@ -170,6 +246,7 @@ def profile(row,vault,expected_id,expected_image,expected_name):
     need(set((row.get("NetworkSettings") or {}).get("Networks") or {})<={"none"})
     stable=dict(id=expected_id,image=expected_image,name=expected_name,config=c,host=h,mounts=mounts)
     if expected_name==PUBLIC_NAME:stable["public_socket_proof"]=public_socket_proof(mounts)
+    elif durable:stable["public_socket_proof"]=durable_employee_socket_proof(mounts,expected_image,expected_id)
     elif expected_name==EMPLOYEE_NAME:stable["public_socket_proof"]=employee_socket_proof(mounts,expected_image)
     return dict(id=expected_id,image=expected_image,name=expected_name,inspect_sha256=sha(stable),mounts_sha256=sha(mounts))
 def validate_proof(doc,scope_pin,owner_pin,expiry,t):

@@ -52,6 +52,26 @@ DURABLE_FILES={
  "/app/frontend/portal-mobile.js":("portal-mobile.js",DURABLE_OVERLAYS["portal-mobile.js"])}
 DURABLE_MOUNTS={"/mnt/wokker-db-secure/socket":False,"/run/wokker-employee-receipt":False,str(EMPLOYEE_SOCKET_DIR):True,
     **{x:False for x in DURABLE_FILES}}
+SALES_STATE=Path("/mnt/wokker-db-secure/employee-sales-durable-v1")
+SALES_RUN=Path("/run/wokker-employee-sales-durable-receipt")
+SALES_PREVIEW=Path("/mnt/wokker-db-secure/sales-employee-preview-v1")
+SALES_DROP=Path("/etc/systemd/system/wokker-employee-entry.service.d/90-sales-preview.conf")
+SALES_OPERATOR_SHA="098b579eb7d0b285ad3e3ee8419533060008249ce26bbcb5b619ef268077e536"
+SALES_DROP_SHA="f4a4ae9d29843fe35b154dfcb1507a946e78d739320079c75519800eacedfa38"
+SALES_TRANSFER_SHA="cc3e5ca97d0208ecf54b135f09bf825fe4505f3ad7fb00d86bca2aba4f87230e"
+SALES_SOURCES={
+ "private_employee_launcher.py":"f3407f5bee11dd0221ac1ba4055c6d36eca26d96ca556b5b2f80e395718927e4",
+ "employee_sales_scope.py":"8677207b81ee583fca8f3a4769161c9d3a9a143314a208ea28afdb3e4976fc8e",
+ "employee_sales_mount.py":"9f2df61f2e90342a05f8f7640818374522a693113801a6c6688a20f821a6550c",
+ "employee_sales_directory.py":"ad5986452688f6e7c2b66661811562020ee5c2fc8088311782e697eba6d87d6f",
+ "employee_sales_directory_peer.py":"fe55eca90a3843fd0cdef9f50f495da255148090e6fc700b8633b727eaa1f4c1",
+ "public_employee_sales_durable_runtime.py":"d541715e73b56f0b011950a1346c7a2e9c1d1753d4a285efe908ed860a67cc9a",
+ "Caddyfile.employee-sales-pilot":"ad0464b63ba8066f8d10d6764c67f72ace41e1f9b21523afe93587e091f8f52e"}
+SALES_BASE_FILES={dst:v for dst,v in DURABLE_FILES.items() if v[0]!="private_employee_launcher.py"}
+SALES_NEW_FILES={"/run/public_employee_sales_durable_runtime.py":"public_employee_sales_durable_runtime.py",
+    **{"/app/deploy/closed_portal_owner_off/"+x:x for x in ("private_employee_launcher.py","employee_sales_scope.py","employee_sales_mount.py","employee_sales_directory.py")}}
+SALES_MOUNTS={"/mnt/wokker-db-secure/socket":False,"/run/wokker-employee-sales-receipt":False,str(EMPLOYEE_SOCKET_DIR):True,
+    str(SALES_PREVIEW):False,**{x:False for x in SALES_BASE_FILES},**{x:False for x in SALES_NEW_FILES}}
 PUBLIC_NAMES={PUBLIC_NAME,EMPLOYEE_NAME}
 EMPLOYEE_MOUNTS={
  "/mnt/wokker-db-secure/socket":False,
@@ -203,6 +223,92 @@ def durable_employee_socket_proof(mounts,expected_image,expected_id):
         ready_sha256=hashlib.sha256(rr).hexdigest(),receipt_metadata=[m.st_dev,m.st_ino,m.st_mtime_ns,m.st_size],
         directory_device=d.st_dev,directory_inode=d.st_ino,socket_device=s.st_dev,socket_inode=s.st_ino,
         acl_sha256=hashlib.sha256(da+sa).hexdigest())
+def sales_employee_socket_proof(mounts,expected_image,expected_id):
+    """Exact #1101 read-only scoped stale preview; no provider credentials.
+
+    Never open auth.json, historical pilot-public.json, or preview.json
+    containing employee session secret / financial rows. Exact operator
+    approval and runtime receipts pin these contents; current RO metadata
+    detects replacements, while the actual runtime verifies its digest.
+    """
+    binds=[x for x in mounts if x["type"]=="bind"];tmp=[x for x in mounts if x["type"]=="tmpfs"]
+    need({x["destination"]:x["rw"] for x in binds}==SALES_MOUNTS and len(binds)==14
+      and tmp in ([],[dict(type="tmpfs",source="",destination="/tmp",rw=True)]))
+    src={x["destination"]:x["source"] for x in binds}
+    need(src["/mnt/wokker-db-secure/socket"]=="/mnt/wokker-db-secure/socket"
+      and src[str(EMPLOYEE_SOCKET_DIR)]==str(EMPLOYEE_SOCKET_DIR)
+      and src["/run/wokker-employee-sales-receipt"]==str(SALES_RUN)
+      and src[str(SALES_PREVIEW)]==str(SALES_PREVIEW)
+      and all(src[dst]==str(DURABLE_STATE/name) for dst,(name,_) in SALES_BASE_FILES.items())
+      and all(src[dst]==str(SALES_STATE/name) for dst,name in SALES_NEW_FILES.items()))
+    for p in (DURABLE_STATE,SALES_STATE):
+        d=p.lstat();need(p.resolve()==p and stat.S_ISDIR(d.st_mode) and d.st_uid==0 and stat.S_IMODE(d.st_mode)==0o700)
+    for p in (SALES_RUN,SALES_PREVIEW):
+        d=p.lstat();need(p.resolve()==p and stat.S_ISDIR(d.st_mode) and d.st_uid==0 and d.st_gid==EMPLOYEE_UID and stat.S_IMODE(d.st_mode)==0o750)
+    sr=read_root_public(SALES_STATE/"state.json",0o600);state=json.loads(sr);plan=state["plan"]
+    need(set(state)=={"format","plan","plan_pin","approval_pin"} and state["format"]=="WOKKER_EMPLOYEE_SALES_DURABLE_STATE_V1"
+      and state["plan_pin"]==sha(plan) and pin(state["approval_pin"])
+      and plan["format"]=="WOKKER_EMPLOYEE_SALES_DURABLE_REVIEW_V1"
+      and plan["scope"]=="DURABLE_NATIVE_EMPLOYEE_SCOPED_STALE_REVENUE_ONLY_DIRECTORY_PEER_NO_BUSINESS_WRITES"
+      and plan["base_image_id"]==expected_image and plan["operator_sha256"]==SALES_OPERATOR_SHA
+      and plan["source_sha256"]==SALES_SOURCES and plan["dropin_sha256"]==SALES_DROP_SHA
+      and plan["source_transfer_sha256"]==SALES_TRANSFER_SHA and plan["public_ingress"] is plan["sales_public"] is plan["session_continuity"] is True
+      and plan["metrics_qualified"] is plan["historical_peer_enabled"] is plan["business_writes"] is False
+      and plan["directory_role"]=="wokker_native_employee_sales_directory" and plan["directory_columns"]=="key,name,force_status,territory_manager_id")
+    base=read_root_public(DURABLE_STATE/"state.json",0o600);bs=json.loads(base);bp=bs["plan"]
+    need(hashlib.sha256(base).hexdigest()==plan["base_state_sha256"] and bs["plan_pin"]==plan["base_plan_pin"]
+      and bs["format"]=="WOKKER_EMPLOYEE_DURABLE_ENTRY_STATE_V1" and bp["scope"]=="DURABLE_EXISTING_EMPLOYEE_ENTRY_ONLY_NO_SALES_NO_MODULE_WRITES"
+      and bp["image_id"]==expected_image and bp["sales_public"] is bp["module_writes"] is False)
+    ar=read_root_public(SALES_STATE/"applied.json",0o600);ap=json.loads(ar)
+    need(set(ap)=={"format","plan_pin","session_continuity_preserved","publication_allowed","metrics_qualified","historical_peer_enabled","business_writes","checked_at"}
+      and ap["format"]=="EMPLOYEE_SALES_DURABLE_PREVIEW_APPLIED_V1" and ap["plan_pin"]==state["plan_pin"]
+      and ap["session_continuity_preserved"] is True
+      and ap["publication_allowed"] is ap["metrics_qualified"] is ap["historical_peer_enabled"] is ap["business_writes"] is False
+      and utc(ap["checked_at"])<=datetime.now(timezone.utc))
+    peer=read_root_public(SALES_STATE/"directory-peer-applied.json",0o600);p=json.loads(peer)
+    need(p==dict(format="EMPLOYEE_SALES_DIRECTORY_PEER_APPLIED_V1",plan_pin=state["plan_pin"],role=plan["directory_role"],
+       hba_after=plan["hba_after"],ident_after=plan["ident_after"],roster_sha256=plan["directory_roster_sha256"],no_business_writes=True))
+    rr=read_root_public(SALES_RUN/"ready.json",0o600);ready=json.loads(rr)
+    need(set(ready)=={"plan_pin","container_id","socket_device","socket_inode"} and ready["plan_pin"]==state["plan_pin"] and ready["container_id"]==expected_id)
+    need(hashlib.sha256(read_root_public(SALES_STATE/"employee_sales_durable_operator.py",0o600,1000000)).hexdigest()==SALES_OPERATOR_SHA
+      and hashlib.sha256(read_root_public(SALES_DROP,0o644,100000)).hexdigest()==SALES_DROP_SHA
+      and hashlib.sha256(read_root_public(DURABLE_STATE/"employee_durable_operator.py",0o600,1000000)).hexdigest()==DURABLE_OPERATOR_SHA
+      and hashlib.sha256(read_root_public(DURABLE_UNIT,0o644,100000)).hexdigest()==DURABLE_UNIT_SHA
+      and all(hashlib.sha256(read_root_public(DURABLE_STATE/name,0o444,1000000)).hexdigest()==v for name,v in SALES_BASE_FILES.values())
+      and all(hashlib.sha256(read_root_public(SALES_STATE/name,0o444,1000000)).hexdigest()==v for name,v in SALES_SOURCES.items()))
+    def meta(path,limit):
+        m=path.lstat();need(path.resolve()==path and stat.S_ISREG(m.st_mode) and m.st_uid==0 and m.st_gid==EMPLOYEE_UID
+          and stat.S_IMODE(m.st_mode)==0o440 and m.st_nlink==1 and 0<m.st_size<limit)
+        return [m.st_dev,m.st_ino,m.st_mtime_ns,m.st_size]
+    # auth and preview are deliberately metadata only.
+    auth_meta=meta(SALES_RUN/"auth.json",16000);preview_meta=meta(SALES_PREVIEW/"preview.json",2000000)
+    sales_file=SALES_RUN/"sales.json";sales_meta=meta(sales_file,16000)
+    sales_raw=read_root_public(sales_file,0o440,16000);x=json.loads(sales_raw)
+    need(set(x)==set("format mode runtime_uid runtime_gid auth_entry_receipt_sha256 directory_peer_receipt_sha256 preview_path preview_sha256 transfer_receipt_sha256 public_approval_pin release_plan_pin caddy_config_sha256 runtime_source_sha256 created_at public_ingress sales_public metrics_qualified business_writes historical_peer_enabled".split())
+      and x["format"]=="WOKKER_EMPLOYEE_SALES_DURABLE_PREVIEW_V1" and x["mode"]=="EXISTING_NATIVE_EMPLOYEE_SCOPED_REVENUE_DURABLE"
+      and x["runtime_uid"]==x["runtime_gid"]==EMPLOYEE_UID and x["release_plan_pin"]==state["plan_pin"]
+      and x["public_approval_pin"]==state["approval_pin"] and x["directory_peer_receipt_sha256"]==hashlib.sha256(peer).hexdigest()
+      and x["preview_path"]==str(SALES_PREVIEW/"preview.json") and x["preview_sha256"]==plan["preview_sha256"]
+      and x["transfer_receipt_sha256"]==SALES_TRANSFER_SHA and x["caddy_config_sha256"]==plan["new_caddy_sha256"]
+      and x["runtime_source_sha256"]==SALES_SOURCES["public_employee_sales_durable_runtime.py"]
+      and pin(x["auth_entry_receipt_sha256"]) and utc(x["created_at"])<=datetime.now(timezone.utc)
+      and x["public_ingress"] is x["sales_public"] is True
+      and x["metrics_qualified"] is x["business_writes"] is x["historical_peer_enabled"] is False)
+    p=EMPLOYEE_SOCKET_DIR;d=p.lstat()
+    need(p.resolve()==p and stat.S_ISDIR(d.st_mode) and d.st_uid==d.st_gid==EMPLOYEE_UID and stat.S_IMODE(d.st_mode)==0o710)
+    da=os.getxattr(p,"system.posix_acl_access");need(len(da)==44)
+    tag,perm,proxy=struct.unpack_from("<HHI",da,12)
+    need(tag==2 and perm==1 and 0<proxy<2**32-1 and proxy!=EMPLOYEE_UID and da==acl(proxy,7,1))
+    sock=p/"portal.sock";s=sock.lstat();sa=os.getxattr(sock,"system.posix_acl_access")
+    need(set(y.name for y in p.iterdir())=={"portal.sock"} and stat.S_ISSOCK(s.st_mode)
+      and s.st_uid==s.st_gid==EMPLOYEE_UID and stat.S_IMODE(s.st_mode)==0o660 and sa==acl(proxy,6,6)
+      and (s.st_dev,s.st_ino)==(ready["socket_device"],ready["socket_inode"]))
+    return dict(state_sha256=hashlib.sha256(sr).hexdigest(),applied_sha256=hashlib.sha256(ar).hexdigest(),
+      ready_sha256=hashlib.sha256(rr).hexdigest(),sales_receipt_sha256=hashlib.sha256(sales_raw).hexdigest(),
+      auth_metadata=auth_meta,preview_metadata=preview_meta,sales_metadata=sales_meta,
+      directory_device=d.st_dev,directory_inode=d.st_ino,socket_device=s.st_dev,socket_inode=s.st_ino,
+      acl_sha256=hashlib.sha256(da+sa).hexdigest())
+
 def profile(row,vault,expected_id,expected_image,expected_name):
     need(row["Id"]==ident(expected_id) and row["Image"]==image(expected_image)
          and row["Name"]==expected_name and re.fullmatch("/[A-Za-z0-9_.-]{1,120}",expected_name))
@@ -215,7 +321,8 @@ def profile(row,vault,expected_id,expected_image,expected_name):
          and h.get("IpcMode","") in ("","private","none") and h.get("UTSMode","") in ("","private")
          and not h.get("VolumesFrom") and not h.get("Links") and not h.get("ExtraHosts")
          and re.fullmatch("[1-9][0-9]*(?::[1-9][0-9]*)?",c["User"]))
-    durable=expected_name==EMPLOYEE_NAME and any(x["Destination"]=="/run/public_employee_durable_runtime.py" for x in row["Mounts"])
+    sales=expected_name==EMPLOYEE_NAME and any(x["Destination"]=="/run/public_employee_sales_durable_runtime.py" for x in row["Mounts"])
+    durable=not sales and expected_name==EMPLOYEE_NAME and any(x["Destination"]=="/run/public_employee_durable_runtime.py" for x in row["Mounts"])
     public=expected_name in PUBLIC_NAMES
     public_dir=PUBLIC_SOCKET_DIR if expected_name==PUBLIC_NAME else EMPLOYEE_SOCKET_DIR
     public_uid=PUBLIC_UID if expected_name==PUBLIC_NAME else EMPLOYEE_UID
@@ -237,6 +344,8 @@ def profile(row,vault,expected_id,expected_image,expected_name):
         if t=="bind":
             if public and x["Source"]==str(public_dir):
                 need(dst==str(public_dir) and x["RW"] is True);source=str(public_dir)
+            elif sales and x["Source"]==str(SALES_RUN):
+                need(dst=="/run/wokker-employee-sales-receipt" and x["RW"] is False);source=str(SALES_RUN)
             elif durable and x["Source"]==str(DURABLE_RUN):
                 need(dst=="/run/wokker-employee-receipt" and x["RW"] is False);source=str(DURABLE_RUN)
             else:source=safe_source(x["Source"],vault)
@@ -246,6 +355,7 @@ def profile(row,vault,expected_id,expected_image,expected_name):
     need(set((row.get("NetworkSettings") or {}).get("Networks") or {})<={"none"})
     stable=dict(id=expected_id,image=expected_image,name=expected_name,config=c,host=h,mounts=mounts)
     if expected_name==PUBLIC_NAME:stable["public_socket_proof"]=public_socket_proof(mounts)
+    elif sales:stable["public_socket_proof"]=sales_employee_socket_proof(mounts,expected_image,expected_id)
     elif durable:stable["public_socket_proof"]=durable_employee_socket_proof(mounts,expected_image,expected_id)
     elif expected_name==EMPLOYEE_NAME:stable["public_socket_proof"]=employee_socket_proof(mounts,expected_image)
     return dict(id=expected_id,image=expected_image,name=expected_name,inspect_sha256=sha(stable),mounts_sha256=sha(mounts))

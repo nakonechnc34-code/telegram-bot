@@ -1,4 +1,7 @@
 import asyncio
+import os
+os.environ.setdefault('DATABASE_URL','postgresql://nobody@/no_legacy_db?host=/nonexistent-wokker-legacy')
+os.environ.setdefault('ADMIN_PASSWORD','unused-sentinel-only-not-an-account')
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock,patch

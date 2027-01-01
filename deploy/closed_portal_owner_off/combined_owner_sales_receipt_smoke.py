@@ -150,14 +150,18 @@ def preauth(ask=request):
         else:need(code==401,"HOLD_PRIVATE_PREAUTH_SCOPE "+path+" HTTP "+str(code))
 def smoke(login,password,ask=request,*,preflight=True):
     if preflight:preauth(ask)
+    need(type(password) is str and bool(password),"HOLD_PRIVATE_PASSWORD_EMPTY_NO_REQUEST")
     body=json.dumps({"login":login,"password":password},separators=(",",":")).encode()
     del password
+    need(len(body)<16*1024,"HOLD_PRIVATE_PASSWORD_INPUT_TOO_LARGE_NO_REQUEST")
     try:
         status,headers,b=ask("POST","/api/portal/login",body=body)
-    except Exception:raise Hold("HOLD_PRIVATE_LOGIN_OUTCOME_UNKNOWN_NO_RETRY") from None
+    except TimeoutError:raise Hold("HOLD_PRIVATE_LOGIN_TRANSPORT_TIMEOUT_NO_RETRY") from None
+    except Exception:raise Hold("HOLD_PRIVATE_LOGIN_TRANSPORT_EXCEPTION_NO_RETRY") from None
     finally:del body
-    if status in (401,403,429):raise Hold("HOLD_PRIVATE_LOGIN_HTTP_"+str(status)+"_NO_RETRY")
-    need(status==200,"HOLD_PRIVATE_LOGIN_OUTCOME_UNKNOWN_NO_RETRY")
+    if status!=200:
+        if type(status) is int and 100<=status<=599:raise Hold("HOLD_PRIVATE_LOGIN_HTTP_"+str(status)+"_NO_RETRY")
+        raise Hold("HOLD_PRIVATE_LOGIN_OUTCOME_UNKNOWN_NO_RETRY")
     token=cookie_from(headers)
     error=None;counts=None
     try:

@@ -58,6 +58,22 @@ class Tests(unittest.TestCase):
         for h,b in (([("Location","/other")],b""),([("Location","/"),("Set-Cookie","foo=bar")],b""),([("Location","/")],b"leak")):
             with self.assertRaises(s.Hold):s.preauth(lambda method,path:(303,h,b) if path=="/sales/mobile" else send(method,path))
         with self.assertRaises(s.Hold):s.preauth(lambda method,path:(200,[],b'{"turnover":1}') if path=="/" else send(method,path))
+    def test_empty_and_oversize_never_post(self):
+        for value,marker in (("","EMPTY"),("x"*17000,"TOO_LARGE")):
+            calls=[]
+            def send(method,path,**kwargs):
+                calls.append(method);return 401,[],b"{}"
+            with self.assertRaisesRegex(s.Hold,marker):s.smoke("fixture",value,ask=send)
+            self.assertNotIn("POST",calls)
+    def test_numeric_unexpected_http_and_transport(self):
+        for status in (400,500,503):
+            def send(method,path,**kwargs):return (status if method=="POST" else 401),[],b"DONT_PRINT_RESPONSE"
+            with self.assertRaisesRegex(s.Hold,"HTTP_"+str(status)+"_NO_RETRY"):s.smoke("fixture","dummy",ask=send)
+        for exc,marker in ((TimeoutError(),"TIMEOUT"),(ConnectionError(),"EXCEPTION")):
+            def send(method,path,**kwargs):
+                if method=="POST":raise exc
+                return 401,[],b"{}"
+            with self.assertRaisesRegex(s.Hold,"TRANSPORT_"+marker):s.smoke("fixture","dummy",ask=send)
     def test_no_retry_bad_login(self):
         f=Fixture()
         with self.assertRaises(Exception):

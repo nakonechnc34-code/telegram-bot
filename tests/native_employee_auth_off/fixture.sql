@@ -63,7 +63,7 @@ RESET ROLE;
 
 SET ROLE fixture_employee_session_owner;
 CREATE FUNCTION central_employee.resolve_session(p_key text)
-RETURNS TABLE(user_id bigint,login text,full_name text,position text,is_admin boolean,is_super_admin boolean,
+RETURNS TABLE(user_id bigint,login text,full_name text,"position" text,is_admin boolean,is_super_admin boolean,
  is_fired boolean,is_blocked boolean,permissions jsonb,restaurant_key text,additional_restaurant_keys text[],office_employee boolean)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
 DECLARE uid bigint; canonical text;

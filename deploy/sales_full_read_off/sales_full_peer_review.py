@@ -13,6 +13,9 @@ ANDROID=Path("/mnt/wokker-db-secure/employee-android-overlay-v1/employee_android
 ANDROID_BLOB="06865d26d3cd7690398dfbeceac213f9268b81fd"
 ANDROID_SHA="e12f952b35b7aeea1a6ef14533961424f666710762eb026fb2f4207ff588b1cf"
 ANDROID_CADDY_SHA="4070f69c0128c4d68b93251e9308a66b4d1ea1570cb1949b618fde6c7e19b84f"
+GUEST=Path("/mnt/wokker-db-secure/employee-guest-held-web-v2/employee_guest_held_overlay.py")
+GUEST_BLOB="a0f5aef19eded53ab4b9ca5bd892f4c133ea6a69"
+GUEST_SHA="1f07106becb34d77d460c897fced7ec47a8bd2f3525de52e72f276a784160e80"
 CONTROL_STATE=Path("/mnt/wokker-db-secure/employee-control-composed-v1")
 CONTROL_GUARD_BLOB="d728b6718947d663442687fe071c8cb2b29c74ad"
 ROLE="wokker_sales_full_reader"
@@ -83,14 +86,14 @@ def postverify(sql):
     return sha(z.stdout)
 def review(args):
     need(os.geteuid()==0 and sha(raw(UI))==UI_SHA)
-    # Android is the actual current ingress. A composed CONTROL delta
-    # requires its own Android-compatible review before this plan can use it.
-    need(not CONTROL_STATE.exists() and gitblob(raw(ANDROID))==ANDROID_BLOB and sha(raw(ANDROID))==ANDROID_SHA)
-    android=module(ANDROID,"sales_full_baseline_android")
-    aq,_,_,ui,base=android.get_state()
+    # Exact current guest-held v2 + Android #1127 profile. Never use
+    # failed guest v1 or prior Android-only container as actual readiness.
+    need(not CONTROL_STATE.exists() and gitblob(raw(ANDROID))==ANDROID_BLOB and sha(raw(ANDROID))==ANDROID_SHA and gitblob(raw(GUEST))==GUEST_BLOB and sha(raw(GUEST))==GUEST_SHA)
+    guest=module(GUEST,"sales_full_baseline_guest")
+    gq,android,aq,ui,base=guest.get_state()
     q,m,v,r,b,st,op,p,peer,im,pub,h=base
-    need(aq["plan"]["operator_sha256"]==sha(raw(ANDROID)) and sha(op.config()[0])==ANDROID_CADDY_SHA)
-    android.profile(aq,ui,base)
+    need(gq["plan"]["operator_sha256"]==GUEST_SHA and aq["plan"]["operator_sha256"]==ANDROID_SHA and sha(op.config()[0])==ANDROID_CADDY_SHA)
+    guest.profile(gq,android,aq,ui,base)
     control_active=False;control_plan_pin=None
     hb,_=p.config(p.HBA);ib,_=p.config(p.IDENT)
     d=p.SOCKET.lstat();sock=(p.SOCKET/".s.PGSQL.55432").lstat()
@@ -102,7 +105,7 @@ def review(args):
     need(p.pg("SELECT count(*) FROM pg_stat_activity WHERE usename='"+ROLE+"';")=="0")
     proof=postverify(raw(args.postverify,65536))
     out=Path(args.output);s=out.lstat();need(out==out.resolve() and out.is_absolute() and s.st_uid==0 and stat.S_ISDIR(s.st_mode) and stat.S_IMODE(s.st_mode)==0o700 and not list(out.iterdir()))
-    plan=dict(format="WOKKER_SALES_FULL_PRIVATE_PEER_REVIEW_OFF_V1",base_ui_plan_pin=q["plan_pin"],base_preview_plan_pin=r["plan_pin"],base_android_plan_pin=aq["plan_pin"],base_android_operator_blob=ANDROID_BLOB,base_android_operator_sha256=ANDROID_SHA,base_android_state_sha256=sha(raw(ANDROID.parent/"state.json")),control_active=control_active,control_plan_pin=control_plan_pin,
+    plan=dict(format="WOKKER_SALES_FULL_PRIVATE_PEER_REVIEW_OFF_V1",base_ui_plan_pin=q["plan_pin"],base_preview_plan_pin=r["plan_pin"],base_android_plan_pin=aq["plan_pin"],base_android_operator_blob=ANDROID_BLOB,base_android_operator_sha256=ANDROID_SHA,base_android_state_sha256=sha(raw(ANDROID.parent/"state.json")),base_guest_plan_pin=gq["plan_pin"],base_guest_operator_blob=GUEST_BLOB,base_guest_operator_sha256=GUEST_SHA,base_guest_state_sha256=sha(raw(GUEST.parent/"state.json")),control_active=control_active,control_plan_pin=control_plan_pin,
       base_image_id=im["local_config_id"],base_ui_operator_sha256=UI_SHA,caddy_sha256=ANDROID_CADDY_SHA,target=peer["plan"]["identity"],
       socket_identity=ids,account_status=account(),uid=UID,gid=GID,portal_uid=PORTAL_UID,hba_before=sha(hb),ident_before=sha(ib),hba_after=sha(nh),ident_after=sha(ni),acl_before=sha(old_acl),acl_after=sha(na),view_digest=VIEW_DIGEST,postverify_blob=POSTVERIFY_BLOB,postverify_stdout_sha256=proof,
       role_nologin=True,composed_restart_operator_required=True,public_ingress=False,business_writes=False,provider_calls=False)

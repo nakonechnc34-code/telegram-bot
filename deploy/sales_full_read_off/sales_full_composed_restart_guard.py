@@ -30,7 +30,7 @@ def load_state():
     for f in FILES:need(pin(q["source_sha256"][f]) and sha(review.raw(STATE/f))==q["source_sha256"][f])
     r=json.loads(review.raw(STATE/"review.json"));need(set(r)=={"plan","plan_pin"} and r["plan_pin"]==q["review_plan_pin"]==sha(canon(r["plan"])))
     p=r["plan"];need(p["format"]=="WOKKER_SALES_FULL_PRIVATE_PEER_REVIEW_OFF_V1" and p["composed_restart_operator_required"] is True and p["role_nologin"] is True and p["public_ingress"] is p["business_writes"] is p["provider_calls"] is False
-        and p["uid"]==review.UID and p["gid"]==review.GID and p["portal_uid"]==review.PORTAL_UID and p["view_digest"]==review.VIEW_DIGEST and p["control_active"] is False and p["control_plan_pin"] is None and p["base_android_operator_blob"]==review.ANDROID_BLOB and p["base_android_operator_sha256"]==review.ANDROID_SHA)
+        and p["uid"]==review.UID and p["gid"]==review.GID and p["portal_uid"]==review.PORTAL_UID and p["view_digest"]==review.VIEW_DIGEST and p["control_active"] is False and p["control_plan_pin"] is None and p["base_android_operator_blob"]==review.ANDROID_BLOB and p["base_android_operator_sha256"]==review.ANDROID_SHA and p["base_guest_operator_blob"]==review.GUEST_BLOB and p["base_guest_operator_sha256"]==review.GUEST_SHA)
     before=tuple(review.raw(STATE/(x+".before")) for x in ("hba","ident","acl"));after=tuple(review.raw(STATE/(x+".after")) for x in ("hba","ident","acl"))
     for x,b,a in zip(("hba","ident","acl"),before,after):need(sha(b)==p[x+"_before"] and sha(a)==p[x+"_after"])
     return q,p,before,after
@@ -49,14 +49,17 @@ def peer_catalog(active):
     need(j==[{"kind":"SALES_FULL_READ_PRIVATE_PEER_CATALOG_NO_ROWS","identity_ok":True,"roles_expected":True,"views_ok":True,"data_acl_ok":True,"capabilities_ok":True,"hba_ident_syntax_ok":True,"view_digest":review.VIEW_DIGEST,"source_columns":82,"views":14}])
 def native_state(require_fresh=True,installed=True):
     sq,sp,before,after=load_state()
-    need(not review.CONTROL_STATE.exists() and sha(review.raw(review.UI))==review.UI_SHA and review.gitblob(review.raw(review.ANDROID))==review.ANDROID_BLOB and sha(review.raw(review.ANDROID))==review.ANDROID_SHA)
-    android=review.module(review.ANDROID,"reviewed_full_sales_current_android")
-    aq,files,old_caddy,u,base=android.get_state(require_drop=False,readiness=False)
+    need(not review.CONTROL_STATE.exists() and sha(review.raw(review.UI))==review.UI_SHA and review.gitblob(review.raw(review.ANDROID))==review.ANDROID_BLOB and sha(review.raw(review.ANDROID))==review.ANDROID_SHA
+       and review.gitblob(review.raw(review.GUEST))==review.GUEST_BLOB and sha(review.raw(review.GUEST))==review.GUEST_SHA)
+    guest=review.module(review.GUEST,"reviewed_full_sales_current_guest")
+    gq,android,aq,u,base=guest.get_state(require_drop=False,readiness=False)
     q,m,v,r,b,st,op,p,peer,im,pub,h=base;old=r["plan"]
-    need(aq["plan_pin"]==sp["base_android_plan_pin"] and aq["plan"]["operator_sha256"]==sha(review.raw(review.ANDROID)) and sha(review.raw(review.ANDROID.parent/"state.json"))==sp["base_android_state_sha256"]
-      and sq["old_drop_sha256"]==sha(android.DROP_BODY) and android.raw(DROP,0o644)==(DROP_BODY if installed else android.DROP_BODY) and sp["base_ui_plan_pin"]==q["plan_pin"] and sp["base_preview_plan_pin"]==r["plan_pin"]
-      and sp["base_image_id"]==im["local_config_id"] and sp["base_ui_operator_sha256"]==review.UI_SHA and sq["approval_pin"] not in (q["approval_pin"],r["approval_pin"],aq["approval_pin"]))
+    need(gq["plan_pin"]==sp["base_guest_plan_pin"] and gq["plan"]["operator_sha256"]==review.GUEST_SHA and sha(review.raw(review.GUEST.parent/"state.json"))==sp["base_guest_state_sha256"]
+      and aq["plan_pin"]==sp["base_android_plan_pin"] and aq["plan"]["operator_sha256"]==review.ANDROID_SHA and sha(review.raw(review.ANDROID.parent/"state.json"))==sp["base_android_state_sha256"]
+      and sq["old_drop_sha256"]==sha(guest.DROP_BODY) and android.raw(DROP,0o644)==(DROP_BODY if installed else guest.DROP_BODY) and sp["base_ui_plan_pin"]==q["plan_pin"] and sp["base_preview_plan_pin"]==r["plan_pin"]
+      and sp["base_image_id"]==im["local_config_id"] and sp["base_ui_operator_sha256"]==review.UI_SHA and sq["approval_pin"] not in (q["approval_pin"],r["approval_pin"],aq["approval_pin"],gq["approval_pin"]))
     need(json.loads(android.raw(android.STATE/"shadow-result.json"))==dict(plan_pin=aq["plan_pin"],public_unchanged=True,provider_calls=False,db_writes=False))
+    need(json.loads(android.raw(guest.STATE/"shadow-result.json"))==dict(plan_pin=gq["plan_pin"],public_unchanged=True,provider_calls=False,db_writes=False))
     if require_fresh:
         fresh,keys=u.fresh_info(v);need(fresh==q["plan"]["fresh_source"] and v.roster(p,keys)==old["directory_roster_sha256"])
     # All actual native auth/old Sales directory gates retained; only HBA,
@@ -78,23 +81,20 @@ def native_state(require_fresh=True,installed=True):
     if active:need(review.account()=="EXISTING_LOCKED_ACCOUNT")
     peer_catalog(active)
     need(sha(op.config()[0])==review.ANDROID_CADDY_SHA==sp["caddy_sha256"] and v.preview()[0]==old["preview_sha256"] and v.roster(p,v.preview()[1])==old["directory_roster_sha256"])
-    return android,aq,u,base,current
+    return guest,gq,android,aq,u,base,current
 def run():
-    android,aq,u,base,current=native_state();prev,m,v,r,b,st,op,p,peerinfo,im,pub,h=base
+    guest,gq,android,aq,u,base,current=native_state();prev,m,v,r,b,st,op,p,peerinfo,im,pub,h=base
     pid,proxy,gid=android.peer(op,st)
-    # Exact current Android #1127 and Sales preview process. No new Sales mount.
-    v.cleanup(b,op,pub);u.remove_ui(v);android.remove_receipt(v)
-    auth=v.prepare_receipts(r,st,peerinfo,pub,proxy);u.create_ui(v,prev,False);android.receipt(v,u,aq,False)
-    android.socket_dir(op.HTTP,op,proxy)
-    args=android.args_android(u,v,op,r["plan"]);child=subprocess.Popen(args,env=android.ENV)
+    # Exact current guest-held v2, Android and Sales preview process. No new Sales mount.
+    v.cleanup(b,op,pub);u.remove_ui(v);android.remove_receipt(v);guest.remove_receipt(v)
+    auth=v.prepare_receipts(r,st,peerinfo,pub,proxy);u.create_ui(v,prev,False);android.receipt(v,u,aq,False);guest.receipt(android,v,gq,False);android.socket_dir(op.HTTP,op,proxy)
+    args=guest.args_guest(android,u,v,op,r["plan"]);child=subprocess.Popen(args,env=guest.ENV)
     try:
-        s=android.wait_ready(op,proxy,child,op.HTTP,op.NAME)
-        c=op.inspect_container();cid=android.verify_container(c,args,im["local_config_id"])
-        need(android.peer(op,st)==(pid,proxy,gid))
-        v.probes(op);android.native_probes(op.probe)
+        s=guest.wait_ready(op,proxy,child,op.HTTP,op.NAME);c=op.inspect_container();cid=android.verify_container(c,args,im["local_config_id"])
+        need(android.peer(op,st)==(pid,proxy,gid));v.probes(op);android.native_probes(op.probe);guest.asset_probes(op.probe)
         v.write(v.RUN/"ready.json",v.canon({"plan_pin":r["plan_pin"],"container_id":cid,"socket_device":s.st_dev,"socket_inode":s.st_ino}))
-        android.profile(aq,u,base)
-        print("EXISTING_ANDROID_SALES_PREVIEW_READY_FULL_PEER_DELTA_"+current,flush=True);return child.wait()
+        guest.profile(gq,android,aq,u,base)
+        print("EXISTING_GUEST_HELD_ANDROID_SALES_PREVIEW_READY_FULL_PEER_DELTA_"+current,flush=True);return child.wait()
     except BaseException:
         try:
             c=op.inspect_container()
@@ -102,17 +102,16 @@ def run():
         except Exception:pass
         raise
     finally:
-        if op.inspect_container() is None:v.cleanup(b,op,auth);u.remove_ui(v);android.remove_receipt(v)
+        if op.inspect_container() is None:v.cleanup(b,op,auth);u.remove_ui(v);android.remove_receipt(v);guest.remove_receipt(v)
 def stop():
-    android,aq,u,base,current=native_state(require_fresh=False);prev,m,v,r,b,st,op,p,peer,im,pub,h=base
+    guest,gq,android,aq,u,base,current=native_state(require_fresh=False);prev,m,v,r,b,st,op,p,peer,im,pub,h=base
     c=op.inspect_container()
     if c is not None:
-        a=android.args_android(u,v,op,r["plan"]);need(c["Config"]["Cmd"]==a[a.index("--entrypoint")+3:] and c["Image"]==im["local_config_id"])
-        op.stop_exact(im["local_config_id"])
+        args=guest.args_guest(android,u,v,op,r["plan"]);need(c["Config"]["Cmd"]==args[args.index("--entrypoint")+3:] and c["Image"]==im["local_config_id"]);op.stop_exact(im["local_config_id"])
 def check():
-    android,aq,u,base,current=native_state();android.profile(aq,u,base);print("SALES_FULL_COMPOSED_RESTART_GUARD_"+current+"_ANDROID_PREVIEW_UNCHANGED",flush=True)
+    guest,gq,android,aq,u,base,current=native_state();guest.profile(gq,android,aq,u,base);print("SALES_FULL_COMPOSED_RESTART_GUARD_"+current+"_GUEST_ANDROID_PREVIEW_UNCHANGED",flush=True)
 def check_preinstall():
-    android,aq,u,base,current=native_state(installed=False);android.profile(aq,u,base);print("SALES_FULL_COMPOSED_RESTART_PREINSTALL_OK_ANDROID_PREVIEW_UNCHANGED",flush=True)
+    guest,gq,android,aq,u,base,current=native_state(installed=False);guest.profile(gq,android,aq,u,base);print("SALES_FULL_COMPOSED_RESTART_PREINSTALL_OK_GUEST_ANDROID_PREVIEW_UNCHANGED",flush=True)
 if __name__=="__main__":
     try:
         a=argparse.ArgumentParser();a.add_argument("mode",choices=["check","check_preinstall","run","stop"]);x=a.parse_args();result=globals()[x.mode]();raise SystemExit(result or 0)

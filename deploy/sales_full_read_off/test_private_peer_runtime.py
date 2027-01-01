@@ -1,5 +1,5 @@
 import json,unittest,hashlib
-from sales_full_peer_review import candidate,phase,acl,UID,PORTAL_UID,CONTROL_UID,HBA_DELTA,IDENT_DELTA,CONTROL_DELTA,ANDROID_SHA,ANDROID_BLOB,ANDROID_CADDY_SHA
+from sales_full_peer_review import candidate,phase,acl,UID,PORTAL_UID,CONTROL_UID,HBA_DELTA,IDENT_DELTA,CONTROL_DELTA,ANDROID_SHA,ANDROID_BLOB,ANDROID_CADDY_SHA,GUEST_SHA,GUEST_BLOB
 from private_reader_runtime import validate,FORMAT,FILES,GID,VIEW_DIGEST,sha
 from local_history_authority import build,COUNTS,FOCUS,PRIOR_REPORT,TARGET
 from datetime import datetime,timezone
@@ -11,6 +11,8 @@ class Peer(unittest.TestCase):
         self.assertEqual(ANDROID_SHA,"e12f952b35b7aeea1a6ef14533961424f666710762eb026fb2f4207ff588b1cf")
         self.assertEqual(ANDROID_BLOB,"06865d26d3cd7690398dfbeceac213f9268b81fd")
         self.assertEqual(ANDROID_CADDY_SHA,"4070f69c0128c4d68b93251e9308a66b4d1ea1570cb1949b618fde6c7e19b84f")
+        self.assertEqual(GUEST_SHA,"1f07106becb34d77d460c897fced7ec47a8bd2f3525de52e72f276a784160e80")
+        self.assertEqual(GUEST_BLOB,"a0f5aef19eded53ab4b9ca5bd892f4c133ea6a69")
         self.assertIn(b"sales_full_composed_restart_guard.py run",guard.DROP_BODY)
     def test_exact_delta_preserves_control_and_preview(self):
         for active in (False,True):

@@ -21,6 +21,13 @@ class Continuity(unittest.TestCase):
             self.assertTrue(p["owner_approved_restored_local_read_only"]);self.assertFalse(p["source_target_machine_verified"]);self.assertEqual(len(p["supporting_receipt_sha256"]),4)
             w["current_direct_sales_write_capable_sessions"]=1
             with self.assertRaises(RuntimeError):review(raw,json.dumps(w).encode(),post,a,"fixture-owner-explicit",NOW)
+    def test_postgres_oid_json_exact_string_supported(self):
+        raw,w,post,a=inputs();w["target_database_oid"]="5"
+        with patch("stage_local_history_continuity.EXPECTED_LOCAL",d(raw)):
+            self.assertFalse(review(raw,json.dumps(w).encode(),post,a,"fixture-owner-explicit",NOW)["source_target_machine_verified"])
+            for bad in ("05"," 5","6",True,5.0):
+                w["target_database_oid"]=bad
+                with self.assertRaises(RuntimeError):review(raw,json.dumps(w).encode(),post,a,"fixture-owner-explicit",NOW)
     def test_held_core_proof_shape(self):
         c={"version":1,"held":True,"ledger_stopped":True,"publication_allowed":False,"worker_exit":78};b=json.dumps(c).encode();self.assertEqual(core_closed(b,d(b)),d(b))
         c["held"]=False;b=json.dumps(c).encode()

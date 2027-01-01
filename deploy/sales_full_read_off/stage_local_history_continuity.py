@@ -28,7 +28,7 @@ def review(local_raw,writer_raw,post_raw,android_raw,approval,now=None,core_pin=
     need(digest(local_raw)==EXPECTED_LOCAL);facts,settings=local(local_raw)
     need({k:v[0] for k,v in settings.items()}=={"sales_daily_plans":465,"sales_hall_daily_plans":465,"sales_order_type_settings":1,"sales_rating_goal_versions":1,"sales_rating_product_settings":4})
     w,_=one_json(writer_raw);need(type(w)is dict and w.get("kind")=="SALES_LOCAL_HISTORY_CURRENT_WRITER_CATALOG_NO_ROWS")
-    need(w.get("target_database")=="postgres" and w.get("target_database_oid")==5 and w.get("target_system_identifier")=="7725413652487463386" and w.get("target_server_version_num")=="170012" and w.get("unix_only") is True
+    need(w.get("target_database")=="postgres" and ((type(w.get("target_database_oid"))is int and w["target_database_oid"]==5) or (type(w.get("target_database_oid"))is str and w["target_database_oid"]=="5")) and w.get("target_system_identifier")=="7725413652487463386" and w.get("target_server_version_num")=="170012" and w.get("unix_only") is True
        and w.get("expected_tables")==w.get("found_tables")==w.get("plain_tables")==12 and w.get("current_direct_sales_write_capable_sessions")==0 and w.get("proves_no_past_writes") is False
        and type(w.get("current_other_client_sessions"))is int and w["current_other_client_sessions"]>=0 and type(w.get("non_superuser_login_direct_sales_write_capable_roles"))is int and w["non_superuser_login_direct_sales_write_capable_roles"]>=0)
     n=now or datetime.now(timezone.utc);observed=datetime.fromisoformat(w["observed_at"])

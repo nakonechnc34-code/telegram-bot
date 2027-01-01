@@ -60,7 +60,7 @@ jobs:
           test "$(grep -c '^LOCAL_CONFIG|' "$src/local-history.txt")" = 5
           test "$(grep -c '^LOCAL_HISTORY_TARGET|' "$src/local-history.txt")" = 1
           docker exec -i "$name" psql -X -At -v ON_ERROR_STOP=1 -h "$socket" -p55432 -U postgres < deploy/sales_full_read_off/local_history_writer_check.sql | grep '^{' > "$src/local-writer.json"
-          python -c 'import json,sys; p=json.load(open(sys.argv[1])); assert p["found_tables"]==p["plain_tables"]==12 and p["current_direct_sales_write_capable_sessions"]==0 and p["proves_no_past_writes"] is False' "$src/local-writer.json"
+          python -c 'import json,sys; p=json.load(open(sys.argv[1])); assert p["target_database_oid"] in (5,"5") and p["found_tables"]==p["plain_tables"]==12 and p["current_direct_sales_write_capable_sessions"]==0 and p["proves_no_past_writes"] is False' "$src/local-writer.json"
           catalog=$(python -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["columns"],separators=(",",":")))' "$src/catalog.json")
           oid=$(docker exec "$name" psql -X -At -h "$socket" -p55432 -U postgres -c "SELECT oid FROM pg_database WHERE datname=current_database()")
           systemid=$(docker exec "$name" psql -X -At -h "$socket" -p55432 -U postgres -c "SELECT system_identifier FROM pg_control_system()")

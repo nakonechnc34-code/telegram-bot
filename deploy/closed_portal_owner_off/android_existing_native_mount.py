@@ -13,7 +13,7 @@ import json
 import re
 import time
 from aiohttp import web
-from psycopg2 import Error as DatabaseError
+from psycopg2 import Error as DatabaseError,OperationalError
 from routes import portal_session as central
 from routes.portal_access import role_for
 from utils import employee_first_login as first
@@ -39,6 +39,33 @@ def response(payload,status=200):return web.json_response(payload,status=status,
 def is_native(request):
     return request.path in PATHS
 
+_TRACE_ROUTES={LOGIN:"LOGIN",WORKSPACE:"WORKSPACE"}
+_TRACE_STAGES=frozenset({"boundary","validation","rate_limit","lookup","verify","rotate","response","session_resolve","scope_read","scope_recheck","workspace_response"})
+_TRACE_SQLSTATES={"42501":"DB_PERMISSION","55P03":"DB_LOCK_TIMEOUT","57014":"DB_STATEMENT_TIMEOUT","23505":"DB_UNIQUE_CONFLICT","23503":"DB_REFERENCE_CONFLICT","40001":"DB_SERIALIZATION"}
+def failure_kind(e):
+    # No exception message, traceback, SQL text/params, credential, token,
+    # account identity or request content. Only a fixed classification.
+    if isinstance(e,DatabaseError):
+        code=getattr(e,"pgcode",None)
+        if code in _TRACE_SQLSTATES:return _TRACE_SQLSTATES[code]
+        if (isinstance(code,str) and code.startswith("08")) or (code is None and isinstance(e,OperationalError)):return "DB_CONNECTION"
+        return "DB_OTHER"
+    if isinstance(e,TimeoutError):return "TIMEOUT"
+    if isinstance(e,ValueError):return "VALIDATION"
+    if isinstance(e,RuntimeError):return "RUNTIME_GUARD"
+    return "OTHER"
+def stage(request,value):
+    if request.path in _TRACE_ROUTES and value in _TRACE_STAGES:request["android_auth_diag_stage"]=value
+def trace(request,status,kind="NONE"):
+    route=_TRACE_ROUTES.get(request.path)
+    if not route:return
+    phase=request.get("android_auth_diag_stage","boundary")
+    if phase not in _TRACE_STAGES:phase="boundary"
+    if type(status)is not int or not 100<=status<=599:status=500
+    allowed={"NONE","TIMEOUT","VALIDATION","RUNTIME_GUARD","OTHER","DB_CONNECTION","DB_OTHER",*_TRACE_SQLSTATES.values()}
+    if kind not in allowed:kind="OTHER"
+    print("EXISTING_ANDROID_AUTH_TRACE",route,phase,status,kind,flush=True)
+
 @web.middleware
 async def exact_native(request,handler):
     """No browser cookies/exchange, forwarded claims or redirects."""
@@ -46,13 +73,15 @@ async def exact_native(request,handler):
         or request.path not in (READS if request.method=="GET" else POSTS if request.method=="POST" else ())
         or any(k.lower() in {"cookie","origin","sec-fetch-site","forwarded","x-real-ip"}
                or k.lower().startswith(("x-forwarded-","x-wokker-")) for k in request.headers)):
-        return response({"error":"native_unavailable"},404)
+        trace(request,404);return response({"error":"native_unavailable"},404)
     auth=request.headers.getall("Authorization",[])
     if request.path==LOGIN:
-        if auth:return response({"error":"invalid_credentials"},400)
-    elif len(auth)!=1 or not auth[0].startswith("Bearer "):return response({"error":"unauthorized"},401)
-    try:return await handler(request)
-    except (Exception,):return response({"error":"native_unavailable"},503)
+        if auth:trace(request,400);return response({"error":"invalid_credentials"},400)
+    elif len(auth)!=1 or not auth[0].startswith("Bearer "):trace(request,401);return response({"error":"unauthorized"},401)
+    try:
+        result=await handler(request);trace(request,result.status);return result
+    except Exception as e:
+        trace(request,503,failure_kind(e));return response({"error":"native_unavailable"},503)
 
 class AndroidSession:
     """Same central employee function-only role; no raw bearer persisted."""
@@ -72,6 +101,7 @@ class AndroidSession:
         return token
     def key(self,request):return native.from_authorization(request.headers.getall("Authorization",[]),self.secret,int(time.time()))
     async def current(self,request):
+        stage(request,"session_resolve")
         key=self.key(request)
         if not key or not self.allowed():return None
         user=await asyncio.to_thread(self.backend.session_user,key)
@@ -80,20 +110,22 @@ class AndroidSession:
         return user if self.key(request)==key and self.allowed() else None
     async def login(self,request):
         if not self.allowed():return response({"error":"native_unavailable"},503)
+        stage(request,"validation")
         try:
             need(request.content_type=="application/json" and 0<(request.content_length or 0)<=4096)
             body=decode(await request.read());need(type(body)is dict and set(body)=={"login","password"})
             data,error=validate_login_data(body);need(not error and LOGIN_RE.fullmatch(data["login"]))
         except Exception:return response({"error":"invalid_data"},400)
-        ip=get_client_ip(request)
+        stage(request,"rate_limit");ip=get_client_ip(request)
         if not _check_rate_limit(ip):return response({"error":"too_many_attempts"},429)
-        user=await asyncio.to_thread(self.backend.login_user,data["login"])
+        stage(request,"lookup");user=await asyncio.to_thread(self.backend.login_user,data["login"])
+        stage(request,"verify")
         stored=(user or {}).get("password_hash") or ""
         if not user or stored==first.PENDING_PASSWORD or not await asyncio.to_thread(verify_password,data["password"],stored):
             return response({"error":"invalid_credentials"},401)
-        token=await asyncio.to_thread(self.rotate,user["user_id"],stored)
+        stage(request,"rotate");token=await asyncio.to_thread(self.rotate,user["user_id"],stored)
         if token is None:return response({"error":"invalid_credentials"},401)
-        _reset_rate_limit(ip)
+        _reset_rate_limit(ip);stage(request,"response")
         return response({"access_token":token,"token_type":"Bearer","expires_in":native.TTL_SECONDS})
     async def logout(self,request):
         k=self.key(request)
@@ -158,7 +190,7 @@ class AndroidMount:
     async def authority(self,request):
         user=await self.sessions.current(request)
         if not user:return None,None,()
-        doc=self.sales.preview.read()
+        stage(request,"scope_read");doc=self.sales.preview.read()
         keys=await self.sales.scope.current(user,tuple(doc["names"]))
         return user,doc,keys
     async def unchanged(self,request,user,doc,keys):
@@ -171,9 +203,9 @@ class AndroidMount:
         user,doc,keys=await self.authority(request)
         if not user:return response({"error":"unauthorized"},401)
         # Hide unavailable modules rather than grant their old endpoint paths.
-        status=await self.unchanged(request,user,doc,keys)
+        status=await self.unchanged(request,user,doc,keys);stage(request,"scope_recheck")
         if status:return response({"error":"workspace_unavailable"},status)
-        return response({"name":user.get("full_name") or "Сотрудник","role":role_for(user.get("position"),user.get("is_super_admin") is True).value,
+        stage(request,"workspace_response");return response({"name":user.get("full_name") or "Сотрудник","role":role_for(user.get("position"),user.get("is_super_admin") is True).value,
                          "modules":["sales"] if keys else [],"home":{"tiles":[],"preview_tiles":[],"directory":False,"news":False,"position":user.get("position") or ""}})
     async def restaurants(self,request):
         user,doc,keys=await self.authority(request)

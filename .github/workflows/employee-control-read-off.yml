@@ -1,0 +1,40 @@
+name: Native employee ordinary CONTROL gateway OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/closed_portal_owner_off/employee_control_*'
+      - 'deploy/closed_portal_owner_off/test_employee_control_*'
+      - 'routes/portal_pilot.py'
+      - '.github/workflows/employee-control-read-off.yml'
+permissions: {contents: read}
+jobs:
+  isolated:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      DATABASE_URL: postgresql://nobody@/no_legacy_db?host=/nonexistent-wokker-legacy
+      ADMIN_PASSWORD: unused-fixture-sentinel
+      PYTHON_DOTENV_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -r requirements.txt
+      - run: python -m pytest -q deploy/closed_portal_owner_off/test_employee_control_gateway_off.py
+      - run: |
+          set -e
+          python -m py_compile deploy/closed_portal_owner_off/{employee_control_mount,employee_control_peer_off}.py
+          set +e
+          python -m deploy.closed_portal_owner_off.employee_control_mount
+          result=$?
+          set -e
+          test "$result" = 78
+          set +e
+          python -m deploy.closed_portal_owner_off.employee_control_peer_off
+          result=$?
+          set -e
+          test "$result" = 78

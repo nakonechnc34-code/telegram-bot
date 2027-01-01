@@ -155,8 +155,8 @@ def connected_for(user, *, primary=False):
     return modules, connected
 
 
-def register_portal_pilot(app, frontend=None, *, upload_dir=None, owner_pilot=None, employee_pilot=None, employee_workspace_filter=None):
-    if employee_workspace_filter is not None and employee_pilot is None:
+def register_portal_pilot(app, frontend=None, *, upload_dir=None, owner_pilot=None, employee_pilot=None, employee_workspace_filter=None, employee_control_filter=None):
+    if (employee_workspace_filter is not None or employee_control_filter is not None) and employee_pilot is None:
         raise TypeError('employee workspace scope requires native employee auth')
     if not pilot_enabled():
         return False
@@ -266,6 +266,11 @@ def register_portal_pilot(app, frontend=None, *, upload_dir=None, owner_pilot=No
                 link = await employee_workspace_filter(user, prior, mobile)
                 if link in ("/sales", "/sales/mobile"):
                     released["sales"] = link
+            # Existing ordinary portal read link only; never legacy /control.
+            if employee_control_filter is not None and connected.get("control") == CONTROL_PATH:
+                link = await employee_control_filter(user, CONTROL_PATH, mobile)
+                if link == CONTROL_PATH:
+                    released["control"] = link
             return {"name": user.get("full_name") or "", "position": user.get("position") or "",
                     "workdesk_role": role_for(user.get("position"), user.get("is_super_admin") is True).value,
                     "preview_modules": list(released), "connected_modules": released,

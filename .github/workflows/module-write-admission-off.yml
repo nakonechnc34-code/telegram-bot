@@ -1,0 +1,51 @@
+name: Original write-side admission contract OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/module_write_admission_off/**'
+      - '.github/workflows/module-write-admission-off.yml'
+permissions: {contents: read}
+concurrency:
+  group: module-write-admission-off-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  admission-no-db:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Pin exact original and verify transaction and ACL source anchors
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin 4aa7e94b119d3fe9bdafcd80822838a56b9d48f3
+          python -IB deploy/module_write_admission_off/preflight.py --source-only "$GITHUB_WORKSPACE"
+      - name: Install original declared dependencies on disposable CI runner only
+        run: |
+          python -m pip --disable-pip-version-check install -r requirements.txt
+          python -m pip check
+      - name: Actual original app routes on loopback only; no fixture accounts or DB calls
+        run: |
+          set -euo pipefail
+          py=$(command -v python)
+          sudo unshare --net -- sh -ec '
+            ip link set lo up
+            "$1" -IB "$2/deploy/module_write_admission_off/preflight.py" --http-no-db "$2"
+          ' sh "$py" "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/write-admission.json"
+          python - "$RUNNER_TEMP/write-admission.json" <<'PY'
+          import json,sys
+          p=json.load(open(sys.argv[1]))
+          assert p["status"]=="WRITE_SIDE_ANONYMOUS_ADMISSION_REVIEWED_OFF"
+          assert p["activation_allowed"] is False
+          print({k:v for k,v in p.items() if k!="checks"})
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: original-write-admission-off
+          path: ${{ runner.temp }}/write-admission.json
+          retention-days: 7

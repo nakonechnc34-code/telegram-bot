@@ -1,7 +1,7 @@
 """Exact native-portal coexistence fence, no provider and no mutating Docker actions."""
 from pathlib import Path
 from datetime import datetime,timedelta,timezone
-import hashlib,json,os,re
+import hashlib,json,os,re,stat,struct
 def need(x):
     if not x:raise ValueError("HOLD")
 def enc(x):return json.dumps(x,ensure_ascii=False,sort_keys=True,separators=(",",":")).encode()
@@ -24,18 +24,67 @@ def safe_source(path,vault):
     # approved, but not the vault root or any parent.
     need(not v.is_relative_to(p))
     return str(p)
+PUBLIC_NAME="/wokker-owner-public-browser"
+PUBLIC_UID=19001
+PUBLIC_SOCKET_DIR=Path("/run/wokker-portal-public")
+PUBLIC_MOUNTS={
+ "/mnt/wokker-db-secure/socket":False,
+ "/run/wokker-owner-receipt":False,
+ "/run/wokker-public-receipt":False,
+ str(PUBLIC_SOCKET_DIR):True,
+ "/run/public_owner_runtime.py":False,
+ "/run/public_proxy_guard_off.py":False}
+def acl(uid,owner,peer):
+    return struct.pack("<I",2)+b"".join(struct.pack("<HHI",tag,perm,n) for tag,perm,n in (
+      (1,owner,0xffffffff),(2,peer,uid),(4,0,0xffffffff),(16,peer,0xffffffff),(32,0,0xffffffff)))
+def public_socket_proof(mounts):
+    # #1087 owner-only public reverse proxy: the one writable host path
+    # is the exact dedicated socket directory, never general /run.
+    binds=[x for x in mounts if x["type"]=="bind"];tmp=[x for x in mounts if x["type"]=="tmpfs"]
+    need({x["destination"]:x["rw"] for x in binds}==PUBLIC_MOUNTS and len(binds)==6
+         and tmp in ([],[dict(type="tmpfs",source="",destination="/tmp",rw=True)]))
+    src={x["destination"]:x["source"] for x in binds}
+    need(src[str(PUBLIC_SOCKET_DIR)]==str(PUBLIC_SOCKET_DIR)
+         and src["/mnt/wokker-db-secure/socket"]=="/mnt/wokker-db-secure/socket")
+    receipt=Path(src["/run/wokker-public-receipt"]);d=receipt.lstat()
+    need(stat.S_ISDIR(d.st_mode) and d.st_uid==0 and d.st_gid==PUBLIC_UID and stat.S_IMODE(d.st_mode)==0o750)
+    file=receipt/"public.json";fd=os.open(file,os.O_RDONLY|os.O_NOFOLLOW)
+    with os.fdopen(fd,"rb") as f:
+        m=os.fstat(f.fileno());need(stat.S_ISREG(m.st_mode) and m.st_uid==0 and m.st_gid==PUBLIC_UID
+             and stat.S_IMODE(m.st_mode)==0o440 and m.st_nlink==1 and 0<m.st_size<=16384)
+        raw=f.read(16385);need(len(raw)==m.st_size)
+    x=json.loads(raw);need(x["format"]=="WOKKER_OWNER_PUBLIC_BROWSER_PILOT_V1"
+       and x["mode"]=="OWNER_LOGIN_ONLY_PUBLIC_HTTPS" and x["runtime_uid"]==x["runtime_gid"]==PUBLIC_UID
+       and x["public_ingress"] is True and x["sales_public"] is x["module_writes"] is False
+       and utc(x["created_at"])<=datetime.now(timezone.utc)<utc(x["expires_at"])<=utc(x["created_at"])+timedelta(minutes=20)
+       and pin(x["public_approval_pin"]))
+    proxy=x["proxy_uid"];need(type(proxy)is int and 0<proxy<2**32-1 and proxy!=PUBLIC_UID)
+    p=PUBLIC_SOCKET_DIR;d=p.lstat()
+    need(p.resolve()==p and stat.S_ISDIR(d.st_mode) and d.st_uid==d.st_gid==PUBLIC_UID and stat.S_IMODE(d.st_mode)==0o710
+         and os.getxattr(p,"system.posix_acl_access")==acl(proxy,7,1))
+    sock=p/"portal.sock";s=sock.lstat()
+    need(set(y.name for y in p.iterdir())=={"portal.sock"} and stat.S_ISSOCK(s.st_mode)
+         and s.st_uid==s.st_gid==PUBLIC_UID and stat.S_IMODE(s.st_mode)==0o660
+         and os.getxattr(sock,"system.posix_acl_access")==acl(proxy,6,6))
+    return dict(receipt_sha256=hashlib.sha256(raw).hexdigest(),directory_device=d.st_dev,directory_inode=d.st_ino,
+        socket_device=s.st_dev,socket_inode=s.st_ino,acl_sha256=hashlib.sha256(acl(proxy,7,1)+acl(proxy,6,6)).hexdigest())
+
 def profile(row,vault,expected_id,expected_image,expected_name):
     need(row["Id"]==ident(expected_id) and row["Image"]==image(expected_image)
          and row["Name"]==expected_name and re.fullmatch("/[A-Za-z0-9_.-]{1,120}",expected_name))
     h=row["HostConfig"];c=row["Config"]
     need(h["NetworkMode"]=="none" and h["ReadonlyRootfs"] is True and h["Privileged"] is False
          and not h.get("PortBindings") and not h.get("PublishAllPorts") and not h.get("CapAdd")
-         and {v.upper() for v in h["CapDrop"]}=={"ALL"} and "no-new-privileges:true" in h["SecurityOpt"]
+         and {v.upper() for v in h["CapDrop"]}=={"ALL"} and any(x in h["SecurityOpt"] for x in ("no-new-privileges:true","no-new-privileges=true"))
          and h["RestartPolicy"]["Name"] in ("","no") and not h.get("Devices") and not h.get("DeviceRequests")
          and not h.get("DeviceCgroupRules") and h.get("PidMode","") in ("","private")
          and h.get("IpcMode","") in ("","private","none") and h.get("UTSMode","") in ("","private")
          and not h.get("VolumesFrom") and not h.get("Links") and not h.get("ExtraHosts")
          and re.fullmatch("[1-9][0-9]*(?::[1-9][0-9]*)?",c["User"]))
+    public=expected_name==PUBLIC_NAME
+    if public:
+        need(row["State"]["Running"] is True and c["User"]=="19001:19001" and h.get("AutoRemove") is True and set(h.get("Tmpfs") or {})=={"/tmp"}
+             and set(h["Tmpfs"]["/tmp"].split(",")) in ({"rw","noexec","nosuid","nodev","size=16m"},{"rw","noexec","nosuid","nodev","size=16777216"}))
     env=c.get("Env") or []
     names=[]
     for item in env:
@@ -48,12 +97,16 @@ def profile(row,vault,expected_id,expected_image,expected_name):
     for x in row["Mounts"]:
         t=x["Type"];dst=x["Destination"];need(t in ("bind","tmpfs") and type(x["RW"]) is bool and Path(dst).is_absolute())
         need(not any(re.search(r"iiko|credential|admission|egress|docker\.sock",part,re.I) for part in Path(dst).parts))
-        if t=="bind":source=safe_source(x["Source"],vault)
+        if t=="bind":
+            if public and x["Source"]==str(PUBLIC_SOCKET_DIR):
+                need(dst==str(PUBLIC_SOCKET_DIR) and x["RW"] is True);source=str(PUBLIC_SOCKET_DIR)
+            else:source=safe_source(x["Source"],vault)
         else:source=x.get("Source","");need(source=="")
         mounts.append(dict(type=t,source=source,destination=dst,rw=x["RW"]))
     mounts.sort(key=lambda x:x["destination"]);need(len({x["destination"] for x in mounts})==len(mounts))
     need(set((row.get("NetworkSettings") or {}).get("Networks") or {})<={"none"})
     stable=dict(id=expected_id,image=expected_image,name=expected_name,config=c,host=h,mounts=mounts)
+    if public:stable["public_socket_proof"]=public_socket_proof(mounts)
     return dict(id=expected_id,image=expected_image,name=expected_name,inspect_sha256=sha(stable),mounts_sha256=sha(mounts))
 def validate_proof(doc,scope_pin,owner_pin,expiry,t):
     need(set(doc)=={"version","action","checked_at","expires_at","scope_sha256","owner_sha256","containers"}
@@ -68,10 +121,14 @@ def validate_proof(doc,scope_pin,owner_pin,expiry,t):
     return {x["id"]:x for x in arr}
 class Guard:
     def __init__(self,vault,allowed=None):
-        self.vault=vault;self.allowed=allowed or {};self.worker=None
+        self.vault=vault;self.allowed=allowed or {};self.worker=None;self.retirement=False;self.retiring=set();self.retired=set()
+    def allow_public_retirement(self):self.retirement=True
     def __call__(self,docker,extra=(),worker=None):
         raw=docker("ps","-aq","--no-trunc").decode().splitlines();ids=set(raw)
-        need(len(ids)==len(raw) and all(ident(x) for x in ids) and set(self.allowed)<=ids)
+        need(len(ids)==len(raw) and all(ident(x) for x in ids) and not self.retired.intersection(ids))
+        missing=set(self.allowed)-ids
+        need(not missing or (self.retirement and all(self.allowed[x]["name"]==PUBLIC_NAME for x in missing)))
+        self.retired.update(missing)
         new=ids-set(self.allowed)-set(extra)
         need(set(extra)<=ids)
         for cid in extra:
@@ -86,8 +143,13 @@ class Guard:
                      and row["HostConfig"]["ReadonlyRootfs"] and not row["HostConfig"]["Privileged"] and not row["HostConfig"]["PortBindings"])
                 need(self.worker is None or self.worker==x);self.worker=x
         for cid,expected in self.allowed.items():
+            if cid not in ids:continue
             row,=json.loads(docker("inspect",cid))
-            need(profile(row,self.vault,cid,expected["image"],expected["name"])==expected)
+            if self.retirement and expected["name"]==PUBLIC_NAME and row["State"]["Running"] is False:
+                h=row["HostConfig"];need(row["Id"]==cid and row["Name"]==expected["name"] and row["Image"]==expected["image"]
+                  and h["NetworkMode"]=="none" and h["AutoRemove"] is True and h["ReadonlyRootfs"] is True and h["Privileged"] is False
+                  and not h.get("PortBindings"));self.retiring.add(cid);continue
+            need(cid not in self.retiring and profile(row,self.vault,cid,expected["image"],expected["name"])==expected)
         return True
 
 def installed(op,r,c,guard):

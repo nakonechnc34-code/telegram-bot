@@ -1,0 +1,37 @@
+name: Three readers inert source parking OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/module_read_stage_off/**'
+      - '.github/workflows/module-read-source-stage-off.yml'
+permissions: {contents: read}
+jobs:
+  verify-source-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Fetch only public pinned source into a fresh cache (preparation host)
+        working-directory: deploy/module_read_stage_off
+        run: python3 -IB fetch_public_sources.py "$RUNNER_TEMP/module-source-cache"
+      - name: Rebuild and compare bytes; park inside an isolated network namespace with no services
+        working-directory: deploy/module_read_stage_off
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="$PWD"; out="$RUNNER_TEMP/stage-qa"
+          mkdir -m 700 "$out"
+          sudo unshare --net -- bash -eu -o pipefail -c '
+            cd "$1"; d="$2"; c="$3"
+            python3 -IB pack.py "$c" "$d/module-read-source.bundle"
+            cmp release/module-read-source.bundle "$d/module-read-source.bundle"
+            python3 -IB stage.py verify release/module-read-source.bundle adaaecad40970c8f2f1c699af62020f49e4cdd853d16d2a3280f17607cd01670
+            python3 -IB verify_stage_fixture.py "$d/module-read-source.bundle"
+            mkdir -m 700 "$d/root-private"
+            python3 -IB stage.py park "$d/module-read-source.bundle" adaaecad40970c8f2f1c699af62020f49e4cdd853d16d2a3280f17607cd01670 "$d/root-private/build-module-read"
+            sha256sum stage.py sources.lock.json release/module-read-source.bundle
+          ' bash "$base" "$out" "$RUNNER_TEMP/module-source-cache"
+          echo 'Verified 45 input sources and nine registered read cases in offline parking. No DB/Docker/process/ingress activation.' >> "$GITHUB_STEP_SUMMARY"

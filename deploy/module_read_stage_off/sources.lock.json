@@ -1,0 +1,405 @@
+{
+  "format": 1,
+  "state": "SOURCE_ONLY_OFF",
+  "activation": false,
+  "description": "Pinned public read-side reference sources, NOT an application, OCI image, complete build context, rights change or database snapshot.",
+  "refs": {
+    "auth": "c38418a3a908f80a6838cb773ed09adb0ed46704",
+    "pr933": "e58c542b9915b45e3440dc28d414443972579267",
+    "pr936": "825fbef6f8a6336895d89b00382fa07f40c13e27",
+    "pr939": "b0d2d29fa7890c777cac193dfc4dcb5fefc7844b",
+    "pr941": "71366717654cac9469c4da84893ee069ce2847e6",
+    "pr944": "cd2552b0eba2d96b2e7c7552f6e9623ed0cabe8f",
+    "pr955": "470d78fcda2a94066405937d7e819b0e598106b2",
+    "pr963": "f4696942071ce9f24d0c84f086fe066fb341f8c9",
+    "pr967": "b64192000dd50ecd00f7d9940e07c7227afda338",
+    "pr968": "ce0531f5cd869b7e9f000ac5beb825447b5818cf",
+    "pr970": "b5e8534724dec1eb6934647af9eb9c43733fb183",
+    "pr971": "b805edba6a035dcbc7f70069ed00ac42e1740162"
+  },
+  "toolchain_target": {
+    "os": "Debian GNU/Linux 13 / linux-amd64",
+    "engine": "26.1.5+dfsg1",
+    "compose": "2.26.1-4",
+    "database_target": "17.12",
+    "database_evidence": "PG17 synthetic exact fixtures; real PG17.12 not connected by staging."
+  },
+  "routes": {
+    "control": [
+      "POST /api/portal/control/registry",
+      "POST /api/portal/control/report"
+    ],
+    "tabell": [
+      "POST /api/portal/timesheet/restaurants",
+      "GET /api/timesheet/workspace"
+    ],
+    "orders": [
+      "POST /api/portal/orders/setup",
+      "POST /api/portal/orders/history",
+      "POST /api/portal/orders/form",
+      "POST /api/portal/orders/territory_queue",
+      "POST /api/portal/orders/summary"
+    ]
+  },
+  "fixture_limits": {
+    "control": {
+      "uid": 10005,
+      "gid": 11005,
+      "memory_mib": 512,
+      "cpus": 0.75,
+      "pids": 96
+    },
+    "tabell": {
+      "uid": 10006,
+      "gid": 11006,
+      "memory_mib": 256,
+      "cpus": 0.25,
+      "pids": 96
+    },
+    "orders": {
+      "uid": 10007,
+      "gid": 11007,
+      "memory_mib": 256,
+      "cpus": 0.25,
+      "pids": 96
+    }
+  },
+  "policy": {
+    "central_cookie_only": true,
+    "db_scope": "per-module reader plus existing per-actor server checks; do not treat as per-actor DB RLS",
+    "production_permissions_mutable": false,
+    "read_access_granted_by_stage": false,
+    "containers_created": 0,
+    "containers_started": 0,
+    "runtime_images": 0,
+    "ports": [],
+    "external_calls_on_target": false,
+    "run_migrations": false,
+    "hold": [
+      "real DB/roles/sessions",
+      "private ingress routing/real UI",
+      "company-wide permission changes",
+      "photos/PDF/guest identity",
+      "payroll/approval/import",
+      "invoice/supplier/writes/send",
+      "workers/providers/Telegram/iiko"
+    ]
+  },
+  "sources": [
+    {
+      "revision": "c38418a3a908f80a6838cb773ed09adb0ed46704",
+      "path": "routes/portal_control.py",
+      "git_blob": "c4d80bca1690e29657670a2f954180fd35e58341",
+      "bytes": 9506,
+      "sha256": "aea5bb596f3e79b5b00efeefcb28703c2cfa29caa81047e3992b8dbe24856ec1"
+    },
+    {
+      "revision": "c38418a3a908f80a6838cb773ed09adb0ed46704",
+      "path": "routes/portal_timesheet.py",
+      "git_blob": "15bbc76839a5a1047c23ef609e2f906a7aa0cf19",
+      "bytes": 8935,
+      "sha256": "e450e0627e5e31793f2571a2748924cc9de394e74826d680428222ce450173f3"
+    },
+    {
+      "revision": "c38418a3a908f80a6838cb773ed09adb0ed46704",
+      "path": "routes/timesheet.py",
+      "git_blob": "5f325384ad291c5af97bf14f2664ecb491b20b69",
+      "bytes": 175431,
+      "sha256": "c32c4089dfea56e6d2734d59ef98a432f4d0660d266b7369de41f6aa46c34600"
+    },
+    {
+      "revision": "c38418a3a908f80a6838cb773ed09adb0ed46704",
+      "path": "routes/procurement.py",
+      "git_blob": "5d074f41ec2f5628d0ab4764bf3673674692ee69",
+      "bytes": 79052,
+      "sha256": "85e739247aaba321d723315f18ea8438094928a923295b790e48128b0b2f85c0"
+    },
+    {
+      "revision": "c38418a3a908f80a6838cb773ed09adb0ed46704",
+      "path": "routes/portal_orders.py",
+      "git_blob": "293ab8e4b8f0b72c0301dd1227215c3a635e4c8d",
+      "bytes": 2095,
+      "sha256": "75b05ed0e8b7c6a66cb5666637e76bc8744b5c1d8170a92cc877b6f15cdf8cc7"
+    },
+    {
+      "revision": "c38418a3a908f80a6838cb773ed09adb0ed46704",
+      "path": "tests/central_entry_off/portal.py",
+      "git_blob": "e27462413a717051946e1d36e968c699d4702a6c",
+      "bytes": 4328,
+      "sha256": "67eec8b90e91a094dff75f582e7e0bb967084b8b465d531d33e09e5555826eef"
+    },
+    {
+      "revision": "c38418a3a908f80a6838cb773ed09adb0ed46704",
+      "path": "deploy/central_entry_off/gate.py",
+      "git_blob": "580e80cde9fd2bc1b20318de4331025f5128584b",
+      "bytes": 4712,
+      "sha256": "297916ef0fb31a3ec9b6e62c20f27eaa1bad917173ae826a49855d18740a00a7"
+    },
+    {
+      "revision": "e58c542b9915b45e3440dc28d414443972579267",
+      "path": "docs/modular-control-timesheet-orders-boundary.md",
+      "git_blob": "0b031b6d59512fc09f5112914b0bb9e047d15967",
+      "bytes": 23675,
+      "sha256": "46b38a3e3f66120d761f3b0db194253b058ede428edaca74f90e487dcb5c86d9"
+    },
+    {
+      "revision": "825fbef6f8a6336895d89b00382fa07f40c13e27",
+      "path": "tests/test_control_private_read_contract.py",
+      "git_blob": "6265d8b06c8c865eb6d2963ae8b769fb661d7568",
+      "bytes": 17687,
+      "sha256": "49b49bde9d9d2226345709b45b7a6adbac5a73fc75c541fc1621df042c3771a2"
+    },
+    {
+      "revision": "b0d2d29fa7890c777cac193dfc4dcb5fefc7844b",
+      "path": "tests/test_control_reader_pg17.py",
+      "git_blob": "33ae4f67ad99b47f055575d87330b8d1bb238f09",
+      "bytes": 20206,
+      "sha256": "65f1df40d60505d6bfb58d97719274e669f9b3b185cc3cb5e3feca721583d78d"
+    },
+    {
+      "revision": "71366717654cac9469c4da84893ee069ce2847e6",
+      "path": "tests/test_tabell_directory_reader_pg17.py",
+      "git_blob": "f29e4bc5ba17d43e5ccd4839fa90f1ffab7498d5",
+      "bytes": 17603,
+      "sha256": "2df62611e18789533f999afde4f9a3d01af29a6269a8c1de3b9aff8620bfab7b"
+    },
+    {
+      "revision": "71366717654cac9469c4da84893ee069ce2847e6",
+      "path": "database/027_timesheet_workspace_settings.sql",
+      "git_blob": "8b9963ddbf8713a866c9180f828ce7559f0f2dca",
+      "bytes": 757,
+      "sha256": "f44d2b0f128a2b4011c74f892d2f872a75f6c63a81ff2f97b5db91dd945457c7"
+    },
+    {
+      "revision": "cd2552b0eba2d96b2e7c7552f6e9623ed0cabe8f",
+      "path": "tests/test_orders_reader_pg17.py",
+      "git_blob": "bfe298128cdb7520b6cbe0eda8af0c39bd6af48c",
+      "bytes": 19772,
+      "sha256": "38bfb15014b051053f25812bd460eb0ada2c1ac76c07ac326a54823aefcb44f0"
+    },
+    {
+      "revision": "cd2552b0eba2d96b2e7c7552f6e9623ed0cabe8f",
+      "path": "database/054_supplier_orders.sql",
+      "git_blob": "f24f6225359888c712ff4afd6c33c3deea9f0efc",
+      "bytes": 3737,
+      "sha256": "b0e280d44e8bc1fd74d8e2aa37a3263ae118545600764b6a3ad8619417f6a7f7"
+    },
+    {
+      "revision": "cd2552b0eba2d96b2e7c7552f6e9623ed0cabe8f",
+      "path": "database/055_procurement_item_blocks.sql",
+      "git_blob": "e4544a0816b7ab88314f0cafb5cd80a7d44571dc",
+      "bytes": 268,
+      "sha256": "687a2e35c7f9a9463d956f33f9d0150c178e31d64fafcf2917e337c5c51f2ea9"
+    },
+    {
+      "revision": "cd2552b0eba2d96b2e7c7552f6e9623ed0cabe8f",
+      "path": "database/057_procurement_dispatch.sql",
+      "git_blob": "3ab7a9098151f6c81c4189819bf006ec51f77fff",
+      "bytes": 1500,
+      "sha256": "025d76c06e80559a5b28d691377d72fc7260cd05b8891a9d3a9998b52dc833ce"
+    },
+    {
+      "revision": "cd2552b0eba2d96b2e7c7552f6e9623ed0cabe8f",
+      "path": "database/059_procurement_admin_workspace.sql",
+      "git_blob": "53fa9d10bd3585d90575fa33825594c1d5281891",
+      "bytes": 220,
+      "sha256": "14b87694efe01bb0771fc6c7892b9231b6d7aa55202c091fefbeeb734efb2347"
+    },
+    {
+      "revision": "cd2552b0eba2d96b2e7c7552f6e9623ed0cabe8f",
+      "path": "database/060_procurement_territory_matrix.sql",
+      "git_blob": "26d145f05142088e87e0dff3edbc74c495fe2497",
+      "bytes": 1070,
+      "sha256": "e0ceac73d0780502fd20a5733f8199043f176373d1fcddfb8a6cbb7b99f1ffc3"
+    },
+    {
+      "revision": "cd2552b0eba2d96b2e7c7552f6e9623ed0cabe8f",
+      "path": "database/061_procurement_order_cancellation.sql",
+      "git_blob": "867c3b33bc59b70053a48c5bb1fbf63c13b1d572",
+      "bytes": 132,
+      "sha256": "b863bd19bf5bfdd5693644857c2516626fb505117c47fde4547a7dc1a0f45ac3"
+    },
+    {
+      "revision": "cd2552b0eba2d96b2e7c7552f6e9623ed0cabe8f",
+      "path": "database/062_procurement_replacement_orders.sql",
+      "git_blob": "ee47b16389666e43796fa271ee99d9df54e1c690",
+      "bytes": 801,
+      "sha256": "7afcee8e49f73a84906dd9466995ab2192d2c79a5c774f745c09d3ec570cf690"
+    },
+    {
+      "revision": "470d78fcda2a94066405937d7e819b0e598106b2",
+      "path": "tests/control_off/control_fixture.py",
+      "git_blob": "a7a53e4405529b3eb168d8b1e69ee1992463dacc",
+      "bytes": 4433,
+      "sha256": "b974bc9914cb03c6b06c988f8695c5a723796750a7b6db06eaaf85eb078b0886"
+    },
+    {
+      "revision": "470d78fcda2a94066405937d7e819b0e598106b2",
+      "path": "tests/control_off/control_peer.py",
+      "git_blob": "2dcb3358101483d0c1253d4c72926217b4e4602b",
+      "bytes": 5163,
+      "sha256": "ace3d31ccf95eb9cab4aaf70c9c1c3f09175672593b9b0fd048ba9b659d32521"
+    },
+    {
+      "revision": "470d78fcda2a94066405937d7e819b0e598106b2",
+      "path": "database/008_control_templates.sql",
+      "git_blob": "0e96d2b72b8c89684e7d0dda040998a4fd0edc72",
+      "bytes": 657,
+      "sha256": "4cc0ea26f6af52da5b69603ba8e9d62addb798da2ce5383acfc421a28a87bf6e"
+    },
+    {
+      "revision": "470d78fcda2a94066405937d7e819b0e598106b2",
+      "path": "database/009_control_checks.sql",
+      "git_blob": "3937505072f1f303db04bfefe51a1fccf1e48e1f",
+      "bytes": 848,
+      "sha256": "17b63c4714623b62fa9b3920fadbd62c6e6ab3946eb55fdfd4d4e4281099780c"
+    },
+    {
+      "revision": "470d78fcda2a94066405937d7e819b0e598106b2",
+      "path": "database/014_control_photos.sql",
+      "git_blob": "ce943be448f5fe8ac1942053b499794c2e3e25e7",
+      "bytes": 501,
+      "sha256": "6bd4d536f4b9d48883d91a691712138f4cb411daf557f9dc02a6b97e13a5d256"
+    },
+    {
+      "revision": "470d78fcda2a94066405937d7e819b0e598106b2",
+      "path": "database/016_control_guest.sql",
+      "git_blob": "a9f50fe78c353c3e9503b7b8d0922a092c7530f1",
+      "bytes": 176,
+      "sha256": "61d176a3151113a7fe5819bde9fa7050b88e7ca388b5e4b10a22834be831e33f"
+    },
+    {
+      "revision": "470d78fcda2a94066405937d7e819b0e598106b2",
+      "path": "database/027_control_report_management.sql",
+      "git_blob": "fda3783af5b09fa0d8e5e2320808d1a2dbe5d1d1",
+      "bytes": 2102,
+      "sha256": "d4e5eda50cfed12edc13695d0de003ea84577a6916e35ff652894225ba294f89"
+    },
+    {
+      "revision": "470d78fcda2a94066405937d7e819b0e598106b2",
+      "path": "database/028_control_self_start.sql",
+      "git_blob": "216f1303701b311021d983d9fb9f7d31ba17222d",
+      "bytes": 412,
+      "sha256": "e0be011a7c892bee202f2e90a5ae473b230e6f518a01a5f8f2fb927bf8c23b38"
+    },
+    {
+      "revision": "f4696942071ce9f24d0c84f086fe066fb341f8c9",
+      "path": "tests/central_entry_source26/entry.py",
+      "git_blob": "8824e5398d1bd61f69841a1b38bebf8ca6d008d4",
+      "bytes": 12738,
+      "sha256": "a8a3c018386f1522a6a64688f34d788aa3ceedaefa1c83292319353a0333d199"
+    },
+    {
+      "revision": "f4696942071ce9f24d0c84f086fe066fb341f8c9",
+      "path": "tests/central_entry_source26/compose.json",
+      "git_blob": "190961388377ce0318a76d7a959f12201b5fca0b",
+      "bytes": 5451,
+      "sha256": "184569b9816979ca926d265baef4f0b94b7fa5a27fc70bdea9f0f8232474df17"
+    },
+    {
+      "revision": "f4696942071ce9f24d0c84f086fe066fb341f8c9",
+      "path": "tests/central_entry_source26/wheels.json",
+      "git_blob": "287efbf23097eaf368a69bf2d4672fd7ec808ee4",
+      "bytes": 6113,
+      "sha256": "9e5b6cfc9d8cae6a72b945130f8b1ea64637f4221f8b128ed5911fe3d82f399f"
+    },
+    {
+      "revision": "b64192000dd50ecd00f7d9940e07c7227afda338",
+      "path": "tests/module_entry_off/run.py",
+      "git_blob": "6daab225fa9f25ceaa40bdc8e6d6a79355c2d16a",
+      "bytes": 14358,
+      "sha256": "64f38a362b85628562f407463367c793a2bd61f9b468901fe8de7c87a67a245d"
+    },
+    {
+      "revision": "b64192000dd50ecd00f7d9940e07c7227afda338",
+      "path": "tests/module_entry_off/gateway.py",
+      "git_blob": "4c735e22b2457f079b143e1fea7ecaad6b9eb1f1",
+      "bytes": 2761,
+      "sha256": "b2a3187ad51580c4380241dbaec6d7b25995bc85c201b24fca40418c0e75724e"
+    },
+    {
+      "revision": "b64192000dd50ecd00f7d9940e07c7227afda338",
+      "path": "tests/module_entry_off/peer.py",
+      "git_blob": "e8f0a5bec0d8b1f74ad13e2c5ab29f91e83cee53",
+      "bytes": 1566,
+      "sha256": "dcf0cc1663b4d6abf2c5e4382e7845d31bd8ea5f8050907d0bef2095c45f3487"
+    },
+    {
+      "revision": "ce0531f5cd869b7e9f000ac5beb825447b5818cf",
+      "path": "tests/module_control_read_off/run.py",
+      "git_blob": "0680589cbdbea463dc42c769119406471466c64b",
+      "bytes": 16018,
+      "sha256": "3a539fa0421e48f8d5411e835c0a12152acd5c90e716b5e3fcb1a5f29fb1ef84"
+    },
+    {
+      "revision": "ce0531f5cd869b7e9f000ac5beb825447b5818cf",
+      "path": "tests/module_control_read_off/check_reader.py",
+      "git_blob": "625556ff7ee1a25ba5a82bceaaefb8b61b8668a3",
+      "bytes": 4981,
+      "sha256": "5e4e5c668790137d4e133139eebc38a37a68cdbf4a5673cfcca7e8642a345790"
+    },
+    {
+      "revision": "ce0531f5cd869b7e9f000ac5beb825447b5818cf",
+      "path": "tests/module_control_read_off/seed.py",
+      "git_blob": "4c4acb37ca6f742586df2c554c527b0b2b305a2f",
+      "bytes": 1867,
+      "sha256": "a18220bd7d81f4d78f57b12d5ac7aade7d20add5f2396ff4837b88e9d21b4108"
+    },
+    {
+      "revision": "b5e8534724dec1eb6934647af9eb9c43733fb183",
+      "path": "tests/module_tabell_read_off/run.py",
+      "git_blob": "8aeb237d524132eb43f1e95450a500295d958d1a",
+      "bytes": 14093,
+      "sha256": "5a19b86990cb83ad177e3772d04f9129578c8cdb6509fd1cdf7352e26c1d083b"
+    },
+    {
+      "revision": "b5e8534724dec1eb6934647af9eb9c43733fb183",
+      "path": "tests/module_tabell_read_off/tabell_peer.py",
+      "git_blob": "0a994b31d8cde18cd13b01c0d42a1f6e4c146dd0",
+      "bytes": 5414,
+      "sha256": "9754db76f9145c661e50ab707f4b502a526ed61b1c9421b42937334da8c15873"
+    },
+    {
+      "revision": "b5e8534724dec1eb6934647af9eb9c43733fb183",
+      "path": "tests/module_tabell_read_off/check_tabell.py",
+      "git_blob": "9053548a02046124b079c268d8ea517068f42b80",
+      "bytes": 4819,
+      "sha256": "f057171cfb9c318db98934b21d97d8e7789dae76124b6ea85149e8c90ec80610"
+    },
+    {
+      "revision": "b5e8534724dec1eb6934647af9eb9c43733fb183",
+      "path": "tests/module_tabell_read_off/seed_tabell.py",
+      "git_blob": "cb9812fd7b54fdf4070b9f4ad3c091a5e77d92dc",
+      "bytes": 2910,
+      "sha256": "ce9fee722a752384dc665aa86c24ee1b0e6e2f17e01e85e428103abaae97e9b6"
+    },
+    {
+      "revision": "b805edba6a035dcbc7f70069ed00ac42e1740162",
+      "path": "tests/module_orders_read_off/run.py",
+      "git_blob": "e605d4047c7e945eae2b806002a25667aff9b5e5",
+      "bytes": 13130,
+      "sha256": "115648f8b2dde128b86f7596f43b55c6f606acd8197f20a6cebbdfc9e317b613"
+    },
+    {
+      "revision": "b805edba6a035dcbc7f70069ed00ac42e1740162",
+      "path": "tests/module_orders_read_off/orders_peer.py",
+      "git_blob": "53469ade1deeb6926d22b10cb924239b6e52591b",
+      "bytes": 5494,
+      "sha256": "0e7758c9a2d09af0338fc2c155525e60d11844abf4a07db88004bf3108035434"
+    },
+    {
+      "revision": "b805edba6a035dcbc7f70069ed00ac42e1740162",
+      "path": "tests/module_orders_read_off/check_orders.py",
+      "git_blob": "a10acf11f75e929b3b5186e6e1033eeec4664562",
+      "bytes": 5521,
+      "sha256": "7afe5842472d2843483c2a7e4f949aed2ac8cd8507803ee5e47303dcebfdf5e7"
+    },
+    {
+      "revision": "b805edba6a035dcbc7f70069ed00ac42e1740162",
+      "path": "tests/module_orders_read_off/seed_orders.py",
+      "git_blob": "31f4a5dad4115f0b843169121b7fdb7f2ccb542b",
+      "bytes": 5945,
+      "sha256": "5bf1eec72ec9eeb1ecc745fc0e866a5ec4d9a18f5de4ee08c8420529e6ef488f"
+    }
+  ]
+}

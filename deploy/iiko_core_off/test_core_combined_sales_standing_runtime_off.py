@@ -83,7 +83,7 @@ class Runtime(unittest.TestCase):
         sql=a.release_review_sql(self.commit,self.seed);review=self.raw_sql(sql);self.assertEqual(self.read()["snapshot"],self.seed["snapshot"])
         self.assertEqual(self.raw_sql(sql[:-len("ROLLBACK;\n")]+"COMMIT;\n"),review);return self.read()
     def arm(self,released):
-        prior=self.make_arm();base=prior.base;expiry=a.now()+timedelta(minutes=20)
+        prior=self.make_arm();base=prior.base;expiry=a.now()+timedelta(minutes=60)
         class View:
             def __getattr__(this,k):
                 extra={"cards":tuple(self.cards),"department":None,"doc":dict(prior_rows=released["attempts"],released_snapshot_sha256=released["snapshot"],max_generations=2),"pin":"d"*64,"expires":expiry}

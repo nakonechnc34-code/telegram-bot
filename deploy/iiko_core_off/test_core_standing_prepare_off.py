@@ -60,6 +60,22 @@ class Prepare(unittest.TestCase):
         with patch.object(p.os,"geteuid",return_value=0),patch.object(Path,"read_text",return_value="header\n"),patch.object(p,"source",side_effect=source),contextlib.redirect_stdout(out):
             with self.assertRaises(ValueError):p.qualify_pins("/scope","/review","/op","/refresh","/directory","/old","/ac","/cfg",self.pin,"/src","b"*32,self.pin,self.pin,self.pin,self.t.isoformat(),self.exp,"owner-ref",self.pin,"-","-")
         self.assertEqual(out.getvalue(),"CORE_STANDING_PINS_HOLD_LABEL=NETWORK REASON=SHA256\n")
+    def test_exact_known_stage_prefix_only(self):
+        from types import SimpleNamespace
+        marker="IDENTITY_OPERATOR_FOUR_SOURCES_PINNED_OFF"
+        good="CORE_NETWORK_SCOPE_READY_OFF_NO_DATABASE_NO_PROVIDER "+self.pin
+        pattern=r"CORE_NETWORK_SCOPE_READY_OFF_NO_DATABASE_NO_PROVIDER [a-f0-9]{64}"
+        for stage,lines,rc,ok in (("FRESH_SCOPE",[marker,good],0,True),("FRESH_SCOPE",[good],0,True),
+                ("FRESH_SCOPE",["unexpected",good],0,False),("FRESH_SCOPE",[marker,marker,good],0,False),
+                ("FRESH_SCOPE",[marker,good],78,False),("DIRECTORY_READ_ONLY",[marker,good],0,False)):
+            with patch.object(p.subprocess,"run",return_value=SimpleNamespace(returncode=rc,stdout=("\n".join(lines)+"\n").encode())):
+                if ok:self.assertEqual(p.run(stage,["fixture"],pattern)[-1],self.pin)
+                else:
+                    with self.assertRaises(ValueError):p.run(stage,["fixture"],pattern)
+        final="CORE_STANDING_HOST_CHAIN_SCOPE_OWNER_READY_OFF_NO_DATABASE"
+        for stage in ("HOST_CHECK","COEXIST_HOST_CHECK"):
+            with patch.object(p.subprocess,"run",return_value=SimpleNamespace(returncode=0,stdout=(marker+"\n"+final+"\n").encode())):
+                self.assertEqual(p.run(stage,["fixture"],final),[final])
     def test_owner_expiry_and_stale_rejected(self):
         self.assertTrue(p.owner(self.t.isoformat(),self.exp,"fixture",self.pin,self.pin,12,self.t)["no_publication"])
         for checked,expiry,ref,batches in ((self.t.isoformat(),(self.t+timedelta(hours=3)).isoformat(),"fixture",12),

@@ -53,7 +53,12 @@ def run(stage,argv,pattern):
     # echo private restaurant cards or credential material.
     p=subprocess.run([str(x) for x in argv],env=ENV,stdin=subprocess.DEVNULL,
        stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=100)
-    s=p.stdout.decode("utf-8").strip();need(p.returncode==0 and re.fullmatch(pattern,s));return s.split()
+    lines=p.stdout.decode("utf-8").strip().splitlines();need(p.returncode==0)
+    # Exact pinned stage helper emits this one safe diagnostic before the
+    # actual scope/host receipt. Never accept arbitrary extra stdout.
+    if stage in ("FRESH_SCOPE","HOST_CHECK","COEXIST_HOST_CHECK") and lines[:1]==["IDENTITY_OPERATOR_FOUR_SOURCES_PINNED_OFF"]:
+        lines=lines[1:]
+    need(len(lines)==1 and re.fullmatch(pattern,lines[0]));return lines[0].split()
 def window(checked,expiry,reference,batches,t,attestation=False):
     a=utc(checked);e=utc(expiry)
     need(timedelta(0)<=t-a<=timedelta(minutes=60 if attestation else 10) and t+timedelta(minutes=4)<e<=a+timedelta(hours=2)

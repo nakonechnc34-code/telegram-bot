@@ -5,14 +5,14 @@ its isolated ledger read-only snapshot, while worker waits for root ACK.
 Never treats a private generation as final run closure/publication.
 """
 from pathlib import Path
-from datetime import timedelta
+from datetime import timedelta,datetime,timezone
 from uuid import uuid5,NAMESPACE_URL
 import os,json,hashlib,stat
 def need(v):
     if not v:raise ValueError("HOLD")
 def sha(b):return hashlib.sha256(b).hexdigest()
 def cycle(m,r,policy,pin,prior,before,batch,doc,intent_pin,result,candidate):
-    need(type(batch)is int and 0<=batch<policy["max_generations"]<=5)
+    need(type(batch)is int and 0<=batch<policy["max_generations"]<=166)
     paths=[*r.FOUR,r.FOUR[0],r.FOUR[-1]]
     ident=sha(r.enc([pin,before,batch,"COMBINED_METRICS_AUTH_REFRESH"]))
     requests=[dict(ordinal=i,stage=m.PATH_STAGES[i],method=x,request=str(uuid5(NAMESPACE_URL,"CORE-metrics-refresh:"+ident+":"+str(i)+":"+x))) for i,x in enumerate(paths)]
@@ -29,11 +29,11 @@ def cycle(m,r,policy,pin,prior,before,batch,doc,intent_pin,result,candidate):
     return rows,r.pin(result["after_snapshot_sha256"])
 
 def qualify_latest(m,r,policy,policy_pin,state,ledger,t,expected_batch):
-    need(policy["mode"]=="CORE_COMBINED_METRICS_STANDING_ACK_READ_ONLY" and 0<=expected_batch<policy["max_generations"]<=5
+    need(policy["mode"]=="CORE_COMBINED_METRICS_PERSISTENT_ACK_READ_ONLY" and 0<=expected_batch<policy["max_generations"]<=166
       and policy["no_publication"] is policy["no_retry"] is policy["no_stoplists"] is True)
     need(ledger["same"] is True and ledger["held"] is ledger["reserved"] is False and ledger["account"]==policy["account"] and ledger["revision"]==policy["revision"])
     before=policy["released_snapshot_sha256"];initial=policy["initial_count"];need(type(initial)is int and 38<=initial<=1000);prior=m.exact_rows(r,policy["prior_rows"],initial)
-    start=r.utc(policy["checked_at"]);expiry=r.utc(policy["expires_at"]);need(start<=t<expiry)
+    start=r.utc(policy["checked_at"]);end=policy["standing_authority"]["active_until"];expiry=r.utc(end) if end is not None else datetime.max.replace(tzinfo=timezone.utc);need(start<=t<expiry)
     entries=[]
     for f in state.glob("*.intent"):
         raw,tm=m.read(f,m.UID,(0o600,));obj=r.decode(raw);entries.append((obj["intent"]["batch"],f,obj,tm))
@@ -85,5 +85,5 @@ def handle_ready(m,r,policy,policy_pin,state,output,ackdir,expected_batch,inspec
     proof,data=qualify_latest(m,r,policy,policy_pin,state,ledger,m.now(),expected_batch)
     receipt=stage(m,r,output,proof,data,policy,policy["owner_reference"])
     guard();ack_module.write(ackdir,receipt)
-    return True
+    return receipt
 if __name__=="__main__":print("CORE_STANDING_LIVE_HANDOFF_OFF")

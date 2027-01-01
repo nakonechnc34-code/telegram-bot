@@ -75,7 +75,7 @@ class Material(unittest.TestCase):
                 action="CORE_HELD38_COMBINED_STANDING_SCOPE_V6",max_generations=5,max_calls=30,no_publication=True,no_stoplists=True,no_retry=True,held38_review_sha256=oldpin,prior_held38_snapshot_sha256="b"*64)
             sf=root/"scope.json";sfpin=put(sf,scope)
             policy=dict(same,**{k:scope[k] for k in ("owner_reference","checked_at","expires_at","portal_profile_sha256","max_generations","no_publication","no_stoplists","no_retry")})
-            policy.update(scope_sha256=sfpin,mode="CORE_COMBINED_METRICS_STANDING_ACK_READ_ONLY",held_proof_sha256=oldpin,initial_count=38,max_calls_per_generation=6,exact_paths=[*r.FOUR,r.FOUR[0],r.FOUR[-1]],exact_stages=list(m.PATH_STAGES),limits=list(r.LIMITS),prior_rows=prior,released_snapshot_sha256="c"*64)
+            policy.update(scope_sha256=sfpin,mode="CORE_COMBINED_METRICS_PERSISTENT_ACK_READ_ONLY",held_proof_sha256=oldpin,initial_count=38,standing_authority={"active_until":None},max_calls_per_generation=6,exact_paths=[*r.FOUR,r.FOUR[0],r.FOUR[-1]],exact_stages=list(m.PATH_STAGES),limits=list(r.LIMITS),prior_rows=prior,released_snapshot_sha256="c"*64)
             pp=put(d/"combined-standing-policy.json",policy,m.UID)
             it=dict(action="HELD38_COMBINED_STANDING_FIVE_GENERATIONS_NO_REPLAY",held38_proof_sha256=oldpin,scope_sha256=sfpin,policy_sha256=pp,publication_allowed=False,review_sha256=oldpin,before_snapshot_sha256="b"*64,released_snapshot_sha256="c"*64)
             ip=put(d/"intent.json",it);put(d/"release-result.json",dict(snapshot="c"*64,held=False,attempts=m.stripped(prior)))

@@ -1758,9 +1758,13 @@ async function load(resuming = false, workHandle = null) {
   try {
     let response = await request("/api/portal/mobile/workspace");
     if (current !== revision) return;
-    if (response.status === 401) response = await request("/api/control/guest/home");
+    let guestHeld = false;
+    if (response.status === 401) {
+      response = await request("/api/control/guest/home");
+      guestHeld = response.status === 404;
+    }
     if (current !== revision) return;
-    if (response.status === 401) return showLogin();
+    if (response.status === 401 || guestHeld) return showLogin();
     if (!response.ok) throw new Error();
     const user = await response.json();
     if (current === revision) {
@@ -1847,7 +1851,9 @@ async function restoreGuest() {
       credentials: "same-origin", cache: "no-store", signal: abort.signal,
     });
     if (current !== revision) return;
-    if (response.status === 401) return showLogin();
+    // This is the optional guest route only. Held (404) is not a
+    // connection failure and must not hide the existing staff login.
+    if (response.status === 401 || response.status === 404) return showLogin();
     if (!response.ok) throw new Error();
     const user = await response.json();
     if (current !== revision) return;

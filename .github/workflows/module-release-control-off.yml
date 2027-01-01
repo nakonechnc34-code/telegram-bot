@@ -1,0 +1,70 @@
+name: Modular release control fixture OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/module_release_control_off/**'
+      - '.github/workflows/module-release-control-off.yml'
+permissions: {contents: read}
+jobs:
+  isolated:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      WOKKER_MODULE_RELEASE_FIXTURE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Candidate and module CAS policy
+        run: |
+          cd deploy/module_release_control_off
+          python3 -m unittest -v test_release_contract.py
+      - name: Build exact disconnected fixture images and immutable OCI archive
+        run: |
+          set -euo pipefail
+          root="$GITHUB_WORKSPACE/deploy/module_release_control_off"
+          rev="$(git rev-parse HEAD)"
+          base=python:3.11-slim@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d
+          docker pull "$base"
+          for spec in 'portal old ok' 'sales old ok' 'sales new ok' 'sales bad fail'; do
+            read -r module release health <<< "$spec"
+            docker build --network none --pull=false -t "wokker-fixture:$module-$release" \
+              --build-arg "MODULE=$module" --build-arg "RELEASE=$release" \
+              --build-arg "HEALTH=$health" --build-arg "SOURCE_COMMIT=$rev" "$root/fixture"
+          done
+          docker buildx create --name wokker-release-off --driver docker-container --use
+          trap 'docker buildx rm wokker-release-off' EXIT
+          archive="$RUNNER_TEMP/wokker-fixture.oci.tar"
+          docker buildx build --platform linux/amd64 --network none --pull=false \
+             --provenance=false --sbom=false --output "type=oci,dest=$archive" \
+             --build-arg MODULE=sales --build-arg RELEASE=new --build-arg HEALTH=ok \
+             --build-arg "SOURCE_COMMIT=$rev" "$root/fixture"
+          cd "$root"
+          python3 - "$archive" "$rev" "$RUNNER_TEMP/wokker-fixture-receipt.json" <<'PY'
+          from release_contract import inspect_oci
+          from hashlib import sha256
+          import json,sys
+          p,rev,out=sys.argv[1:]
+          result=inspect_oci(p)
+          labels=result.pop("labels")
+          assert labels["org.opencontainers.image.revision"]==rev
+          assert labels["org.wokker.fixture.module"]=="sales"
+          assert labels["org.wokker.fixture.release"]=="new"
+          h=sha256()
+          with open(p,"rb") as f:
+              for chunk in iter(lambda:f.read(1024*1024),b""): h.update(chunk)
+          result.update(oci_archive_sha256=h.hexdigest(),source_commit=rev,
+                        classification="SYNTHETIC_OCI_OFF",activation_allowed=False)
+          with open(out,"w") as f:json.dump(result,f,sort_keys=True)
+          print(result)
+          PY
+      - name: Module-only private socket health, candidate CAS and rollback
+        run: |
+          cd deploy/module_release_control_off
+          python3 fixture_rehearse.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wokker-fixture-oci-receipt
+          path: ${{ runner.temp }}/wokker-fixture-receipt.json
+          retention-days: 7

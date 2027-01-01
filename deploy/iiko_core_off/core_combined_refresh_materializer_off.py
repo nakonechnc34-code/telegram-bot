@@ -86,7 +86,9 @@ def project(r,d,cards,started,completed,t):
     The payment report is taken before the independent-hour report. The source
     interval labels this fact; no claim both calls were simultaneous.
     """
-    observed=r.utc(d["observed_at"]);need(started<=observed<=completed<=t and t-completed<=timedelta(minutes=10) and observed.astimezone(MSK).date()==t.astimezone(MSK).date())
+    observed=r.utc(d["observed_at"]);need(started<=observed<=completed<=t)
+    # File-only archival never mislabels an older successful source as live.
+    # Reader/publication authority checks its original completion timestamp.
     dt=observed.astimezone(MSK).date();dates=[(dt-timedelta(days=1)).isoformat(),dt.isoformat()]
     need(d["dates"]==dates and len(cards)==14)
     names={x["key"]:x["name"] for x in cards};need(len(names)==14 and set(d["coverage"])==set(names))
@@ -142,13 +144,14 @@ def project(r,d,cards,started,completed,t):
         field_selection=f,present_point_days=present,unknown_point_days=28-present,hourly_matched_point_days=hm,payment_matched_point_days=pc,payment_partial_point_days=part,
         all_present_metrics_matched=hm==pc==present,all_network_metrics_complete=hm==pc==28,
         metrics_qualified=False,publication_allowed=False,last_good_write_allowed=False,channel_mapping_qualified=False)
+HELD32_ACTION="CORE_HELD32_EXACT_REVIEW_NO_PROVIDER_NO_DATABASE"
 def qualify(r,root,held32_file,held32_pin,scope_file,scope_pin,intent_pin,closed_pin,reheld_pin,policy_pin,t):
     directory(root/EVIDENCE,0,0o700);p=root/EVIDENCE;state=p/"state";directory(state,UID,0o700)
     need(set(x.name for x in p.iterdir())=={"intent.json","release-result.json","reheld-result.json","closed.json","combined-refresh-policy.json","provider-ca.pem","relay.log","worker.log","state"})
     d32,_=root_doc(r,Path(held32_file),held32_pin);scope,_=root_doc(r,Path(scope_file),scope_pin,modes=(0o400,0o600));it,_=root_doc(r,p/"intent.json",intent_pin)
     cl,_=root_doc(r,p/"closed.json",closed_pin);held,_=root_doc(r,p/"reheld-result.json",reheld_pin)
     policy,_=root_doc(r,p/"combined-refresh-policy.json",policy_pin,UID);relraw,_=read(p/"release-result.json");release=r.decode(relraw)
-    need(d32["action"]=="CORE_HELD32_EXACT_REVIEW_NO_DATABASE_NO_PROVIDER" and d32["provider_allowed"] is d32["publication_allowed"] is False
+    need(d32["action"]==HELD32_ACTION and d32["provider_allowed"] is d32["publication_allowed"] is False
       and scope["action"]=="CORE_HELD32_COMBINED_REFRESH_SCOPE_V5" and scope["max_generations"]==1 and scope["max_calls"]==6
       and scope["no_publication"] is scope["no_stoplists"] is scope["no_retry"] is True and scope["held32_review_sha256"]==held32_pin
       and it["action"]=="HELD32_COMBINED_REFRESH_ONE_GENERATION_NO_REPLAY" and it["held32_proof_sha256"]==held32_pin and it["scope_sha256"]==scope_pin and it["policy_sha256"]==policy_pin and it["publication_allowed"] is False

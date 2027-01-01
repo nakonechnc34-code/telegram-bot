@@ -24,6 +24,9 @@ class Material(unittest.TestCase):
           present_point_days=22,unknown_point_days=6,hourly_matched_point_days=21,payment_matched_point_days=20,payment_partial_point_days=0,all_present_metrics_matched=False,
           field_selection=dict(net="DishDiscountSumInt",checks="Receipt.Count",discount="Discount.Sum",hour="OpenHour",payment="Payment.Type",scope_mode="EXACT_NAME_AND_CODE_ECHO"),
           metrics_qualified=False,publication_allowed=False,organization_mapping_qualified=False,policy_sha256=self.pin,intent_sha256=self.pin,account=str(uuid4()),revision=str(uuid4()),observed_at=self.obs.isoformat())
+    def test_exact_held32_internal_review_action(self):
+        self.assertEqual(m.HELD32_ACTION,"CORE_HELD32_EXACT_REVIEW_NO_PROVIDER_NO_DATABASE")
+        self.assertNotEqual(m.HELD32_ACTION,"CORE_HELD32_EXACT_REVIEW_READY_NO_DATABASE_NO_PROVIDER")
     def test_exact_projection_and_unknown(self):
         data=m.project(r,self.doc,self.cards,self.start,self.t,self.t)
         self.assertEqual((data["present_point_days"],data["unknown_point_days"],data["hourly_matched_point_days"],data["payment_matched_point_days"]),(22,6,21,20))
@@ -31,7 +34,8 @@ class Material(unittest.TestCase):
         first=next(x for x in data["points"] if x["restaurant_key"]=="0" and x["business_day"]==self.dates[0]);self.assertEqual(first["rows"][0]["total_amount"],"10.20");self.assertIsNone(first["rows"][0]["iiko_hour_checks_contribution"])
         unknown=next(x for x in data["points"] if x["restaurant_key"]=="13");self.assertIsNone(unknown["rows"])
         self.assertEqual(data["revenue_observed_not_before"],self.start.isoformat())
-        with self.assertRaises(ValueError):m.project(r,self.doc,self.cards,self.start,self.t,self.t+timedelta(minutes=11))
+        self.assertEqual(m.project(r,self.doc,self.cards,self.start,self.t,self.t+timedelta(minutes=11)),data)
+        with self.assertRaises(ValueError):m.project(r,self.doc,self.cards,self.start,self.t,self.t-timedelta(seconds=1))
     def test_payment_mismatch_and_fake_coverage_rejected(self):
         from copy import deepcopy
         q=deepcopy(self.doc);v=q["days"]["1"][self.dates[0]];v["rows"][0]["payment_checks"]=4;v["content_sha256"]=r.sha(r.enc(v["rows"]))

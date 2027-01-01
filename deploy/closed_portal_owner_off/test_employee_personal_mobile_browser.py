@@ -47,7 +47,18 @@ async def run():
     from employee_personal_mobile import PersonalMobile
     owner["restaurant_key"]="a"
     personal=PersonalMobile(ROOT/"frontend",directory)
-    app=launch.build(backend,sales_mount=EmployeeSalesMount(preview,EmployeeSalesScope(directory)),personal_mount=personal)
+    from employee_mobile_registry import ModuleRegistry,ReleasedSurface,ScopedProof,SALE_WEB,scope_pin
+    sale_scope=EmployeeSalesScope(directory)
+    sale_mount=EmployeeSalesMount(preview,sale_scope)
+    def gate_for(destination):
+        async def gate(user):
+            keys=await sale_scope.current(user,tuple(sorted(preview.read()["names"])))
+            return ScopedProof(user["user_id"],scope_pin(tuple(keys)),destination) if keys else None
+        return gate
+    registry=ModuleRegistry((ReleasedSurface("sales","desktop","a"*64,"b"*64,gate_for("/sales")),
+        ReleasedSurface("sales","mobile","a"*64,"b"*64,gate_for("/sales/mobile"))),SALE_WEB,SALE_WEB)
+    app=launch.build(backend,sales_mount=sale_mount,personal_mount=personal,module_registry=registry)
+    registry.validate_registered(app)
     server=TestServer(app);await server.start_server()
     old=(ROOT/"frontend/portal-module-launch.js").read_bytes()
     candidate=(ROOT/"frontend/portal-module-launch-native-sales.js").read_bytes()
@@ -102,6 +113,7 @@ async def run():
                     await page.locator('#dock a[data-module="profile"]').wait_for(state="visible",timeout=20000)
                     assert await page.locator('#dock a[data-module="restaurants"]').count()==0
                     assert await page.locator('a[href="/sales/mobile"]').first.is_visible()
+                    assert await page.locator('#sections [data-module="control"], #sections [data-module="time"]').count()==0
                     await page.locator('#dock a[data-module="profile"]').click()
                     await page.get_by_text("Fixture Owner",exact=True).wait_for(state="visible")
                     assert await page.get_by_text("Fixture Point",exact=True).is_visible()

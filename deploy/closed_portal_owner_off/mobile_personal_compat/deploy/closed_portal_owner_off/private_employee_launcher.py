@@ -39,7 +39,7 @@ def prepare(secret):
     import db
     def denied(*a,**k):raise RuntimeError("HOLD legacy DB access")
     db.get_conn=db.get_pool=db.init_pool=db.init_async_pool=denied
-def build(backend, *, sales_mount=None, personal_mount=None):
+def build(backend, *, sales_mount=None, personal_mount=None, module_registry=None):
     from aiohttp import web
     from routes import portal_pilot as portal
     if not all(os.getenv(k)==v for k,v in FLAGS.items()) or not backend.allowed():raise RuntimeError("HOLD")
@@ -58,6 +58,10 @@ def build(backend, *, sales_mount=None, personal_mount=None):
         read_paths|=personal_reads;post_paths|=personal_posts
         for path,values in personal_queries.items():queries.setdefault(path,set()).update(values)
         personal_navigation=personal_mount.navigation
+    if module_registry is not None:
+        from employee_mobile_registry import ModuleRegistry
+        if type(module_registry)is not ModuleRegistry:raise RuntimeError("HOLD module registry")
+        module_registry.validate_web_boundary(read_paths,post_paths)
     @web.middleware
     async def exact(request,handler):
         if (request.headers.getall("Host",[])!=[HOST] or any(k.lower() in {"authorization","forwarded","x-real-ip"} or k.lower().startswith(("x-forwarded-","x-wokker-")) for k in request.headers)
@@ -73,7 +77,7 @@ def build(backend, *, sales_mount=None, personal_mount=None):
     app=web.Application(client_max_size=16*1024,middlewares=[exact])
     # No scope authority yet: native registrar filters both mobile/desktop workspaces
     # to empty module sets. The real Sales mount requires a separate reviewed source.
-    if not portal.register_portal_pilot(app,frontend=FRONTEND,employee_pilot=backend,employee_workspace_filter=scope_filter,isolated_sales_mount=sales_mount is not None,employee_personal_navigation=personal_navigation):raise RuntimeError("HOLD")
+    if not portal.register_portal_pilot(app,frontend=FRONTEND,employee_pilot=backend,employee_workspace_filter=scope_filter,isolated_sales_mount=sales_mount is not None,employee_personal_navigation=personal_navigation,employee_module_registry=module_registry):raise RuntimeError("HOLD")
     async def root(request):return portal.primary_portal_page(request)
     async def favicon(request):return web.Response(body=(FRONTEND/"wokker-winter-favicon.ico").read_bytes(),content_type="image/x-icon")
     async def icon(request):return web.Response(body=(FRONTEND/"portal-icon-192.png").read_bytes(),content_type="image/png")

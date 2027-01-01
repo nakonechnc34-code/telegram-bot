@@ -93,7 +93,7 @@ jobs:
 
   android-sales-startup-ui:
     runs-on: ubuntu-24.04
-    timeout-minutes: 24
+    timeout-minutes: ${{ github.event.pull_request.head.ref == 'release/android-v20-physical-sales-pilot' && 40 || 24 }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
@@ -102,6 +102,13 @@ jobs:
           # Exact Android source of published v19; no real APK or credentials.
           ref: 1994e7840b9bb8b5340a83198a17b4086ac21666
           path: android-sales-v19-reference
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: github.event.pull_request.head.ref == 'release/android-v20-physical-sales-pilot'
+        with:
+          # Exact current main from this PR event, using the candidate fixture for both builds.
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: android-sales-main-reference
           persist-credentials: false
       - uses: actions/setup-java@v4
         with:
@@ -120,9 +127,16 @@ jobs:
           NATIVE_CI_SALES_PRIORITY_ONLY: baseline
           NATIVE_CI_SALES_BASELINE_SOURCE: ${{ github.workspace }}/android-sales-v19-reference/android-native
         run: bash android-native/emulator-smoke.sh
+      - name: Compare exact main on the same runner (no published APK)
+        if: github.event.pull_request.head.ref == 'release/android-v20-physical-sales-pilot'
+        env:
+          NATIVE_CI_SALES_PRIORITY_ONLY: reference
+          NATIVE_CI_SALES_BASELINE_SOURCE: ${{ github.workspace }}/android-sales-main-reference/android-native
+        run: bash android-native/emulator-smoke.sh
       - name: Measure candidate and assert foreground request priority
         env:
           NATIVE_CI_SALES_PRIORITY_ONLY: candidate
+          NATIVE_CI_SALES_PROFILE_PAIRED: ${{ github.event.pull_request.head.ref == 'release/android-v20-physical-sales-pilot' && '1' || '0' }}
         run: bash android-native/emulator-smoke.sh
 
   android-sales-overview-ui:

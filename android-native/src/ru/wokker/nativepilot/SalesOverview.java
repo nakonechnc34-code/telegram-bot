@@ -11,7 +11,6 @@ import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.*;
-import java.text.NumberFormat;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
@@ -29,6 +28,7 @@ final class SalesOverview {
     private final PilotFilters.Selection range;
     private final boolean selected;
     private boolean checks;
+    private final SalesNumbers numbers = new SalesNumbers();
 
     SalesOverview(MainActivity ui,JSONObject report,PilotFilters.Selection range,boolean selected,boolean checks){
         this.ui=ui;this.report=report;this.range=range;this.selected=selected;this.checks=checks;
@@ -42,7 +42,7 @@ final class SalesOverview {
     }
     private String number(Double value){
         if(value==null)return "—";
-        NumberFormat f=NumberFormat.getNumberInstance(new Locale("ru"));f.setMaximumFractionDigits(1);return f.format(value);
+        return numbers.format(value);
     }
     private String format(Double val,String type){
         if(val==null)return "—";

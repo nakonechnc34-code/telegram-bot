@@ -229,7 +229,7 @@ class Coexist(unittest.TestCase):
         bdoc=dict(format="WOKKER_EMPLOYEE_DURABLE_ENTRY_STATE_V1",plan_pin="a"*64,
            plan=dict(scope="DURABLE_EXISTING_EMPLOYEE_ENTRY_ONLY_NO_SALES_NO_MODULE_WRITES",image_id=self.image,sales_public=False,module_writes=False))
         braw=json.dumps(bdoc).encode()
-        plan=dict(format="WOKKER_EMPLOYEE_SALES_DURABLE_REVIEW_V1",scope="DURABLE_NATIVE_EMPLOYEE_SCOPED_STALE_REVENUE_ONLY_DIRECTORY_PEER_NO_BUSINESS_WRITES",
+        plan=dict(format="WOKKER_EMPLOYEE_SALES_DURABLE_REVIEW_V1",shadow_only=False,scope="DURABLE_NATIVE_EMPLOYEE_SCOPED_STALE_REVENUE_ONLY_DIRECTORY_PEER_NO_BUSINESS_WRITES",
            base_image_id=self.image,operator_sha256=sp,source_sha256=sources,dropin_sha256=sp,source_transfer_sha256=c.SALES_TRANSFER_SHA,
            public_ingress=True,sales_public=True,session_continuity=True,metrics_qualified=False,historical_peer_enabled=False,business_writes=False,
            directory_role="wokker_native_employee_sales_directory",directory_columns="key,name,force_status,territory_manager_id",

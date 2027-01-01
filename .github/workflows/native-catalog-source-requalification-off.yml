@@ -1,0 +1,61 @@
+name: Native source catalog requalification OFF
+on:
+  pull_request:
+    paths:
+      - 'scripts/final_freeze_native_catalog_source_requalification.sql'
+      - '.github/workflows/native-catalog-source-requalification-off.yml'
+permissions: {contents: read}
+jobs:
+  source-requal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test -z "${DOCKER_CONTEXT:-}" && test -z "${DOCKER_HOST:-}"
+          image='postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57'
+          docker pull --platform=linux/amd64 "$image" >/dev/null
+          test "$(docker image inspect --format '{{.Id}}' "$image")" = 'sha256:4b444e65387d720c34e85ca9a6ae6b1c232d0d02d23f874dbaf8779a34c35359'
+          c=$(docker run -d --network none --pull=never --tmpfs=/mnt/wokker-db-secure:rw,nosuid,nodev,size=512m \
+            --entrypoint sh "$image" -ec 'install -d -o postgres -g postgres -m 0777 /mnt/wokker-db-secure/socket; install -d -o postgres -g postgres -m 0700 /mnt/wokker-db-secure/data; gosu postgres initdb -D /mnt/wokker-db-secure/data -U postgres --auth-local=trust --auth-host=reject --data-checksums; exec gosu postgres postgres -D /mnt/wokker-db-secure/data -c port=55432 -c listen_addresses= -c unix_socket_directories=/mnt/wokker-db-secure/socket')
+          trap 'docker rm -f -v "$c" >/dev/null' EXIT
+          test "$(docker inspect --format '{{.HostConfig.NetworkMode}}' "$c")" = none
+          for i in $(seq 1 60); do
+            if docker exec "$c" sh -ec 'test $(head -1 /mnt/wokker-db-secure/data/postmaster.pid) = 1 && pg_isready -q -h /mnt/wokker-db-secure/socket -p 55432 -U postgres -d postgres'; then break; fi
+            sleep 1
+          done
+          pg() { docker exec -i "$c" psql -X -qAt -v ON_ERROR_STOP=1 -h /mnt/wokker-db-secure/socket -p 55432 -U postgres -d postgres "$@"; }
+          # Fixture ONLY: adapt the independently reviewed #998 source function
+          # fixture guard/database labels, keep all exact routine definitions.
+          awk '/^-- Do not revoke PUBLIC EXECUTE/{exit} {print}' tests/central_public_temp_acl_off/fixture.sql | sed -e 's/auth_public_acl_fixture/postgres/g' -e 's/fixture_admin/postgres/g' | pg -f -
+          pg -c "ALTER ROLE fixture_acl_legacy NOLOGIN; ALTER ROLE fixture_acl_login NOLOGIN; ALTER ROLE fixture_acl_session NOLOGIN; REVOKE TEMP ON DATABASE postgres FROM fixture_acl_legacy; REVOKE CONNECT ON DATABASE postgres FROM fixture_acl_legacy,fixture_acl_login,fixture_acl_session; GRANT CONNECT ON DATABASE postgres TO PUBLIC;"
+          pg -c "ALTER TABLE public.users ADD COLUMN full_name text,ADD COLUMN restaurant_key text,ADD COLUMN permissions jsonb,ADD COLUMN mobile_medbook_grant_revision bigint; CREATE SCHEMA wokker_push_policy; CREATE SCHEMA wokker_push_runtime; CREATE SCHEMA wokker_stoplists_plan; CREATE SCHEMA wokker_vendor_reviews; CREATE SCHEMA wokker_yandex_acl; CREATE SCHEMA wokker_yandex_collector; CREATE SCHEMA wokker_yandex_health; CREATE SCHEMA wokker_yandex_ratings;"
+          # Reuse actual old production trigger DDL from the migration files.
+          awk '/^CREATE TRIGGER control_guest_identity_capture$/{f=1} f{print;if(/;$/)exit}' database/018_control_guest_identity_history.sql | pg -f -
+          awk '/^CREATE TRIGGER control_session_revoke_user_change$/{f=1} f{print;if(/;$/)exit}' database/022_control_session_revocation.sql | pg -f -
+          awk '/^CREATE TRIGGER wokker_medbook_grant_employee_change$/{f=1} f{print;if(/;$/)exit}' database/064_mobile_medbook_grants.sql | pg -f -
+          oid=$(pg -c "SELECT oid FROM pg_database WHERE datname=current_database()")
+          sys=$(pg -c 'SELECT system_identifier FROM pg_control_system()')
+          review() { pg -v target_data_dir=/mnt/wokker-db-secure/data -v target_db_oid="$oid" -v target_system_id="$sys" -f - < scripts/final_freeze_native_catalog_source_requalification.sql; }
+          ok=$(review)
+          grep -q '^NATIVE_CATALOG_NEW_SOURCE_REQUALIFICATION_READ_ONLY_OK$' <<< "$ok"
+          grep -q '^HOLD_OPERATOR_NEW_BASELINE_REVIEW_HISTORIC_TEMP_CONSENT_POLICY_OWNER_AND_STAGE_APPROVAL$' <<< "$ok"
+          test "$(grep -c 'SHA256|[0-9a-f]\{64\}$' <<< "$ok")" = 5
+          deny() { if review >/tmp/result 2>&1; then echo UNEXPECTED_REQUAL_PASS; exit 1; fi; grep -q "$1" /tmp/result; }
+          pg -c 'ALTER TABLE public.users DISABLE TRIGGER control_guest_identity_capture'
+          deny REQUAL_HOLD_EXACT_USER_TRIGGER_SOURCE
+          pg -c 'ALTER TABLE public.users ENABLE TRIGGER control_guest_identity_capture'
+          pg -c 'GRANT TEMP ON DATABASE postgres TO PUBLIC'
+          deny REQUAL_HOLD_POST_TEMP_ACL_NOT_MINIMAL
+          pg -c 'REVOKE TEMP ON DATABASE postgres FROM PUBLIC'
+          pg -c 'ALTER ROLE fixture_acl_login LOGIN'
+          deny REQUAL_HOLD_ROLE_OR_STAGE_DRIFT
+          pg -c 'ALTER ROLE fixture_acl_login NOLOGIN'
+          test "$(review)" = "$ok"
+          echo EXACT_SOURCE_TRIGGER_AND_MINIMAL_POST_TEMP_REQUALIFICATION_NEGATIVES_OK

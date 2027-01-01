@@ -72,7 +72,7 @@ class Material(unittest.TestCase):
                 raw=r.enc(value) if not isinstance(value,bytes) else value;path.write_bytes(raw);os.chown(path,owner,owner);os.chmod(path,mode);os.utime(path,(ts.timestamp(),ts.timestamp()));return r.sha(raw)
             account=self.doc["account"];revision=self.doc["revision"];prior=sorted([dict(request=str(uuid4()),digest=r.sha(str(i).encode()),method=r.FOUR[i%4],lane="sales",state="complete",limited_recorded=False) for i in range(38)],key=lambda x:x["request"])
             same=dict(account=account,revision=revision,cards=self.cards,anchor=self.cards[0],credential_fingerprint=self.pin,company_fingerprint=self.pin,binding_sha256=self.pin,database_oid=5)
-            old=dict(same,action=m.HELD38_ACTION,provider_allowed=False,publication_allowed=False,prior_rows=prior,held_snapshot_sha256="b"*64)
+            old=dict(same,action=m.HELD38_ACTION,provider_allowed=False,publication_allowed=False,prior_rows=prior,held_snapshot_sha256="b"*64,network_index_sha256=self.pin,reconciliation_index_sha256=self.pin)
             oldp=root/"held38.json";oldpin=put(oldp,old)
             scope=dict(account=account,revision=revision,cards=self.cards,owner_reference="fixture-ref",checked_at=base.isoformat(),expires_at=(now+timedelta(minutes=30)).isoformat(),portal_profile_sha256=self.pin,
                 action="CORE_HELD38_COMBINED_STANDING_SCOPE_V6",max_generations=5,max_calls=30,no_publication=True,no_stoplists=True,no_retry=True,held38_review_sha256=oldpin,prior_held38_snapshot_sha256="b"*64)

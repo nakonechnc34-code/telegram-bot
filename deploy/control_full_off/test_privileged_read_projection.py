@@ -24,6 +24,7 @@ async def fixture(conn):
     ver=await conn.fetchval("""INSERT INTO control_report_versions(check_id,revision,actor_id,action,reason,before_state,after_state,before_answers,after_answers,before_score,after_score) VALUES($1,1,$2,'edit','CI correction','active','active','{}','{}',100,100) RETURNING id""",own,OWNER)
     await conn.execute("""INSERT INTO control_report_version_photos(version_id,photo_id,question_key,gallery_slot,uploaded_by,content_type,content,created_at)
       VALUES($1,$2,'0:0',0,$3,'image/png',$4,now())""",ver,photo,OWNER,raw)
+    await conn.execute("INSERT INTO control_email_outbox(check_id,report_revision,recipient,resubmitted,status,attempts,sent_at) VALUES($1,1,'fixture-history@example.invalid',FALSE,'sent',1,now())",own)
     return own,photo,task,taskphoto,equip,doc
 async def forbidden(conn,sql):
     try:await conn.execute(sql)
@@ -40,10 +41,10 @@ async def main():
             assert await conn.fetchval("SELECT current_user")=="wokker_control_full_privileged_reader"
             assert await conn.fetchval("SELECT current_schema()")==SCHEMA and await conn.fetchval("SHOW default_transaction_read_only")=="on"
             assert await conn.fetchval("""SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind IN('r','p','v','m','f') AND (has_table_privilege(c.oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') OR has_any_column_privilege(c.oid,'SELECT,INSERT,UPDATE,REFERENCES'))""")==0
-            assert await conn.fetchval("""SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND c.relkind='v' AND has_table_privilege(c.oid,'SELECT')""",SCHEMA)==22
+            assert await conn.fetchval("""SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND c.relkind='v' AND has_table_privilege(c.oid,'SELECT')""",SCHEMA)==23
             assert await conn.fetchval("""SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname NOT IN('pg_catalog','information_schema') AND p.prosecdef AND has_function_privilege(p.oid,'EXECUTE')""")==0
             assert await conn.fetchval("SELECT NOT has_database_privilege(current_database(),'TEMP')") is True
-            for sql in ("SELECT password_hash FROM public.users","SELECT password_hash FROM users","SELECT * FROM public.control_checks","SELECT * FROM control_sessions","SELECT * FROM control_email_outbox","UPDATE control_checks SET score=0","CREATE TABLE control_full_privileged_read.nope(id int)","SELECT full_name FROM control_guest_identity_history"):
+            for sql in ("SELECT password_hash FROM public.users","SELECT password_hash FROM users","SELECT * FROM public.control_checks","SELECT * FROM control_sessions","SELECT * FROM public.control_email_outbox","SELECT next_attempt_at FROM control_email_outbox","UPDATE control_checks SET score=0","CREATE TABLE control_full_privileged_read.nope(id int)","SELECT full_name FROM control_guest_identity_history"):
                 await forbidden(conn,sql)
         async def resolve(uid,client):
             # Privileged lane only genuine owner. HR/ordinary/guest need separate
@@ -82,6 +83,7 @@ async def main():
                     for route,data in cases:
                         path="/api/control/"+route;st,b,h=await request(path,data)
                         assert st==200,(path,st,b[:150]);seen.add(("POST",path))
+                        if route=="email/settings":assert any(x["recipient"]=="fixture-history@example.invalid" for x in json.loads(b)["history"])
                     for route,data in mobile_cases:
                         path="/api/control/"+route;st,b,h=await request(path,data,client="mobile")
                         assert st==200,(path,st,b[:150]);seen.add(("POST",path))
@@ -98,5 +100,5 @@ async def main():
                         assert (await request("/api/control/"+route,{}))[0]==403
             finally:await runner.cleanup()
     finally:await pool.close()
-    print("CONTROL_PRIVILEGED_READ_22_VIEWS_44_ORIGINAL_ENDPOINTS_NO_RAW_ACL_GITHUB_OK")
+    print("CONTROL_PRIVILEGED_READ_23_VIEWS_44_ORIGINAL_ENDPOINTS_NO_RAW_ACL_GITHUB_OK")
 if __name__=="__main__":asyncio.run(main())

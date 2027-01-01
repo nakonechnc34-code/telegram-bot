@@ -38,6 +38,7 @@ GRANT SELECT (id,template_id,version,definition,created_at) ON public.control_te
 GRANT SELECT (id,title,created_by,created_at,archived_at,archived_by) ON public.control_templates TO wokker_control_full_read_view_owner;
 GRANT SELECT (key,name,force_status,sort,territory_manager_id) ON public.restaurants TO wokker_control_full_read_view_owner;
 GRANT SELECT (user_id,login,full_name,position,restaurant_key,is_admin,is_super_admin,is_fired,is_blocked,permissions,additional_restaurant_keys,office_employee) ON public.users TO wokker_control_full_read_view_owner;
+GRANT SELECT (id,check_id,report_revision,recipient,status,attempts,created_at,sent_at,error_code) ON public.control_email_outbox TO wokker_control_full_read_view_owner;
 SET ROLE wokker_control_full_read_view_owner;
 CREATE VIEW control_full_privileged_read.academy_courses WITH (security_barrier=true) AS SELECT id,is_published FROM public.academy_courses;
 CREATE VIEW control_full_privileged_read.academy_test_results WITH (security_barrier=true) AS SELECT user_id,course_id,passed FROM public.academy_test_results;
@@ -94,6 +95,8 @@ GRANT SELECT ON control_full_privileged_read.control_template_versions TO wokker
 GRANT SELECT ON control_full_privileged_read.control_templates TO wokker_control_full_privileged_reader;
 GRANT SELECT ON control_full_privileged_read.restaurants TO wokker_control_full_privileged_reader;
 GRANT SELECT ON control_full_privileged_read.users TO wokker_control_full_privileged_reader;
+CREATE VIEW control_full_privileged_read.control_email_outbox WITH (security_barrier=true) AS SELECT id,check_id,report_revision,recipient,status,attempts,created_at,sent_at,error_code FROM public.control_email_outbox;
+GRANT SELECT ON control_full_privileged_read.control_email_outbox TO wokker_control_full_privileged_reader;
 RESET ROLE;
 ALTER ROLE wokker_control_full_privileged_reader SET default_transaction_read_only TO on;
 ALTER ROLE wokker_control_full_privileged_reader SET search_path TO control_full_privileged_read,pg_catalog;

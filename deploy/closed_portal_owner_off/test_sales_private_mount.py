@@ -68,6 +68,15 @@ class Route(unittest.IsolatedAsyncioTestCase):
     async def test_recheck_deny_after_read(self):
         self.session.get_portal_session_user.side_effect=[self.user,None]
         self.assertEqual((await self.client.get(m.CURRENT)).status,401)
+class Workspace(unittest.TestCase):
+    def test_exact_native_desktop_and_mobile_link_remap_only(self):
+        import launcher
+        mount=SimpleNamespace(preview=SimpleNamespace(read=lambda:{}),allowed=lambda user,doc:("one",) if user else ())
+        for native in ("/sales","/sales/mobile"):
+            self.assertEqual(launcher.released_sales_link({"sales":native,"admin":"/admin"},mount,{"owner":True}),{"sales":"/sales/mobile"})
+        self.assertEqual(launcher.released_sales_link({"sales":"/evil"},mount,{"owner":True}),{})
+        self.assertEqual(launcher.released_sales_link({"sales":"/sales"},mount,None),{})
+        self.assertEqual(launcher.released_sales_link({"sales":"/sales"},None,{"owner":True}),{})
 class History(unittest.IsolatedAsyncioTestCase):
     async def test_history_outside_and_current_held(self):
         from sales_legacy_history import LegacyHistoryReader

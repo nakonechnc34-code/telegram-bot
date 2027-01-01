@@ -92,6 +92,15 @@ def owner_backend(login_conn, session_conn, owner_uid):
                 and row["position"].strip().casefold()!="тайный гость") else None
     return OwnerBound(login_conn,session_conn)
 
+def released_sales_link(connected,mount,user):
+    # Existing native desktop resolver returns /sales; mobile/specialist
+    # returns /sales/mobile. Both are authorization signals only: closed
+    # runtime always exposes the narrow private preview, never /sales.
+    if mount is not None and type(connected)is dict and connected.get("sales") in ("/sales","/sales/mobile"):
+        if mount.allowed(user,mount.preview.read()):
+            return {"sales":"/sales/mobile"}
+    return {}
+
 def build_app(backend, *, sales_mount=None):
     from aiohttp import web
     from routes import portal_pilot as portal
@@ -132,9 +141,9 @@ def build_app(backend, *, sales_mount=None):
                 # Preserve actual native resolver and independent Sales scope;
                 # default path holds every module exactly as before.
                 enabled={}
-                if sales_mount is not None and connected.get("sales")=="/sales/mobile":
+                if sales_mount is not None:
                     user=await session.get_portal_session_user(request)
-                    if sales_mount.allowed(user,sales_mount.preview.read()):enabled={"sales":"/sales/mobile"}
+                    enabled=released_sales_link(connected,sales_mount,user)
                 payload["held_modules"]=sorted(set(connected)-set(enabled))
                 payload["connected_modules"]=enabled
                 payload["preview_modules"]=[]

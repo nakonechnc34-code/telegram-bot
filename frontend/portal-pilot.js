@@ -327,9 +327,16 @@ async function loadWorkspace() {
   const version = ++workspaceVersion;
   let response = await request("/api/portal/workspace");
   if (version !== workspaceVersion) return;
-  if (response.status === 401 && atHome) response = await request("/api/control/guest/home");
+  // The new VPS may deliberately hold the guest module. Only the guest
+  // fallback's 404 means no restorable guest session; staff route errors
+  // and actual guest 5xx still report a real failure.
+  let guestHeld = false;
+  if (response.status === 401 && atHome) {
+    response = await request("/api/control/guest/home");
+    guestHeld = response.status === 404;
+  }
   if (version !== workspaceVersion) return;
-  if (response.status === 401) return showLogin();
+  if (response.status === 401 || guestHeld) return showLogin();
   if (!response.ok) throw new Error("workspace");
   const user = await response.json();
   if (version !== workspaceVersion) return;

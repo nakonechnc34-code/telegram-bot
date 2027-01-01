@@ -83,7 +83,7 @@ def permitted_next(stage,completed,bucket_due,account_due,t,expires):
     need(set(bucket_due)=={"auth","dictionary","metadata","olap"} and account_due.utcoffset()==timedelta(0)
          and all(x.utcoffset()==timedelta(0) for x in bucket_due.values()))
     due=max(account_due,bucket_due[keys[stage]])
-    if due+timedelta(seconds=30)>=expires:return dict(action="STOP_POLICY_OR_COOLDOWN",path=None)
+    if due==datetime.max.replace(tzinfo=timezone.utc) or due+timedelta(seconds=30)>=expires:return dict(action="STOP_POLICY_OR_COOLDOWN",path=None)
     if due>t:return dict(action="WAIT_DURABLE_COOLDOWN",path=None,until=due.isoformat())
     return dict(action="CLAIM_NEW_ORDINAL_INTENT",stage=STAGES[stage],ordinal=stage,path=PATHS[stage])
 if __name__=="__main__":print("CORE_COMBINED_SALES_METRICS_OFF_NO_PROVIDER_NO_DATABASE")

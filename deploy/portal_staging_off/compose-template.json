@@ -1,0 +1,34 @@
+{
+  "services": {
+    "portal": {
+      "image": "EXACT_LOCAL_TAG",
+      "profiles": [
+        "closed-off"
+      ],
+      "pull_policy": "never",
+      "network_mode": "none",
+      "restart": "no",
+      "read_only": true,
+      "user": "10003:11003",
+      "command": [
+        "--off"
+      ],
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "cpus": 1,
+      "mem_limit": "768m",
+      "memswap_limit": "768m",
+      "pids_limit": 96,
+      "tmpfs": [
+        "/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777"
+      ],
+      "logging": {
+        "driver": "none"
+      }
+    }
+  }
+}

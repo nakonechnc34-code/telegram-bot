@@ -1,0 +1,56 @@
+name: Android 14 private unsigned candidate
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/android-v14-candidate.yml'
+permissions:
+  contents: read
+jobs:
+  package:
+    if: github.event.pull_request.head.ref == 'qa/android-v14-unsigned-445' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 995ce19e7b93ab7394e7eec74a16899b80e37ef8
+          fetch-depth: 4
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Assemble and verify unsigned Android 14
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 995ce19e7b93ab7394e7eec74a16899b80e37ef8
+          git merge-base --is-ancestor f37c3a7fce958bc78791f47920aad64a23b5a62f HEAD
+          sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print -quit)"
+          test -x "$sdkmanager"
+          "$sdkmanager" 'platforms;android-35' 'build-tools;34.0.0'
+          gradle --no-daemon -p android-native/fcm-production assembleRelease -PwokkerAndroidVersionCode=14 -PwokkerAndroidVersionName=1.0.3
+          apk="$(find android-native/fcm-production/build/outputs/apk/release -name '*-unsigned.apk' -print -quit)"
+          test -f "$apk"
+          aapt="$ANDROID_HOME/build-tools/34.0.0/aapt"
+          mkdir -p candidate
+          "$aapt" dump badging "$apk" > candidate/badging.txt
+          grep -Eq "^package: name='ru[.]wokker[.]nativepilot' versionCode='14' versionName='1[.]0[.]3'" candidate/badging.txt
+          "$aapt" dump xmltree "$apk" AndroidManifest.xml > candidate/manifest.txt
+          grep -Fq 'ru.wokker.nativepilot.ReleaseNotificationActivity' candidate/manifest.txt
+          grep -Fq 'android.permission.POST_NOTIFICATIONS' candidate/manifest.txt
+          grep -Fq 'ru.wokker.nativepilot.update' candidate/manifest.txt
+          ! grep -Fq 'com.google.firebase.provider.FirebaseInitProvider' candidate/manifest.txt
+          ! unzip -Z1 "$apk" | grep -Fxq 'assets/wokker-firebase.json'
+          install -m 0644 "$apk" candidate/Wokker-1.0.3-14-UNSIGNED-NO-FCM-CONFIG.apk
+          (cd candidate && sha256sum *.apk > SHA256SUMS)
+          git rev-parse HEAD > candidate/SOURCE-COMMIT
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wokker-android-14-unsigned-base
+          path: candidate/
+          if-no-files-found: error
+          retention-days: 2

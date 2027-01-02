@@ -54,4 +54,20 @@ print("ROOT_STDLIB_EXPORTER_IMPORT_AND_STATUS_SCHEMA_OK")
 """
         r=subprocess.run([sys.executable,"-S","-c",code,str(Path(__file__).parent.resolve())],capture_output=True,text=True,check=True)
         self.assertIn("ROOT_STDLIB_EXPORTER_IMPORT_AND_STATUS_SCHEMA_OK",r.stdout)
+    def test_exact_lock_path_only(self):
+        self.assertIn(b"ReadWritePaths=/run /mnt/wokker-db-secure/wokker-management-off-v1/queue.lock\n",release.EXPORT_BODY)
+        self.assertIn(b"ReadWritePaths=/run\n",release.OLD_EXPORT_BODY)
+        self.assertNotIn(b"ReadWritePaths=/run /mnt/wokker-db-secure\n",release.EXPORT_BODY)
+        from unittest.mock import Mock
+        import stat
+        p=Mock();p.resolve.return_value=p
+        p.lstat.return_value=SimpleNamespace(st_mode=stat.S_IFREG|0o600,st_uid=0,st_gid=0,st_nlink=1)
+        with patch.object(release,"QUEUE_LOCK",p):release.queue_lock()
+        p.lstat.return_value.st_mode=stat.S_IFREG|0o660
+        with patch.object(release,"QUEUE_LOCK",p):
+            with self.assertRaises(RuntimeError):release.queue_lock()
+    def test_recovery_rejects_bad_pin_before_touch(self):
+        with patch.object(release,"remove_exact") as remove,patch.object(release,"core_held") as core:
+            with self.assertRaises(RuntimeError):release.recover_projection(SimpleNamespace(failed_plan_pin="wrong"))
+            remove.assert_not_called();core.assert_not_called()
 if __name__=="__main__":unittest.main()

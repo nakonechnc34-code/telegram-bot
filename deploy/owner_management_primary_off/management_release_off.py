@@ -19,6 +19,8 @@ PROJ=Path("/run/wokker-portal-management-status-v1")
 STATUS=Path("/run/wokker-management-status-v1")
 EXPORT_UNIT=Path("/etc/systemd/system/wokker-owner-management-projection.service")
 TIMER=Path("/etc/systemd/system/wokker-owner-management-projection.timer")
+QUEUE_LOCK=Path("/mnt/wokker-db-secure/wokker-management-off-v1/queue.lock")
+OLD_OPERATOR_SHA="714351ba452f852c282ca57c85dfa3959fa913a246b9c4b7cae52fd57983f2f4"
 EXPORT_BODY=f"""[Unit]
 Description=WOKKER owner sanitized status projector
 [Service]
@@ -31,10 +33,11 @@ RuntimeDirectoryPreserve=yes
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=/run
+ReadWritePaths=/run {QUEUE_LOCK}
 ExecStart=/usr/bin/python3 -I -B /root/wokkerctl export-status
 ExecStart=/usr/bin/python3 -B {STATE}/profile-source/admin_management_metrics_export_off.py --approved-export
 """.encode()
+OLD_EXPORT_BODY=EXPORT_BODY.replace(b"ReadWritePaths=/run /mnt/wokker-db-secure/wokker-management-off-v1/queue.lock",b"ReadWritePaths=/run")
 TIMER_BODY=b"""[Unit]
 Description=WOKKER owner status refresh
 [Timer]
@@ -67,9 +70,11 @@ def core_held():
     need(t in (b"ActiveState=inactive\nSubState=dead\n",b"SubState=dead\nActiveState=inactive\n"))
 def module(p,name):
     spec=importlib.util.spec_from_file_location(name,p);x=importlib.util.module_from_spec(spec);spec.loader.exec_module(x);return x
+def queue_lock():
+    p=QUEUE_LOCK;s=p.lstat();need(p.resolve()==p and stat.S_ISREG(s.st_mode) and s.st_uid==s.st_gid==0 and stat.S_IMODE(s.st_mode)==0o600 and s.st_nlink==1)
 def collect(a):
     need(os.geteuid()==0 and validpin(a.owner_proof_sha) and validpin(a.core_drain_proof_sha) and type(a.owner_id)is int and a.owner_id>0 and re.fullmatch(r"[A-Za-z0-9_.:-]{8,160}",a.approval_ref))
-    core_held();need(not any(os.path.lexists(x) for x in (STATE,SIDE_DROP,WORK_DROP,EXPORT_UNIT,TIMER)))
+    core_held();queue_lock();need(not any(os.path.lexists(x) for x in (STATE,SIDE_DROP,WORK_DROP,EXPORT_UNIT,TIMER)))
     od=directory(a.operator_dir);ops={name:raw(od/name) for name in OPS_BLOBS};need(all(blob(ops[n])==v for n,v in OPS_BLOBS.items()))
     review=module(od/"management_profile_review.py","reviewed_management_profile");files=review.verify_source(Path(a.source_dir));result,hot,q,prior,o,guard,gg,gq,aa,aq,ui,bb=review.check(Path(a.source_dir))
     newg=module(od/"management_primary_restart_guard.py","management_successor_guard")
@@ -88,6 +93,7 @@ def collect(a):
       session_revoke=False,primary_restart=True,caddy_restart=True,worker_restart=False,provider_calls=False,business_writes=False)
     return p,files,ops,owner,hot,q,prior,o,guard,newg,gg,gq,aa,aq,ui,bb,old_caddy
 def install_projection():
+    queue_lock()
     for path in (STATUS,PROJ):
         if not path.exists():path.mkdir(mode=0o750);os.chown(path,0,UID);os.chmod(path,0o750)
         s=path.lstat();need(path.resolve()==path and stat.S_ISDIR(s.st_mode) and s.st_uid==0 and s.st_gid==UID and stat.S_IMODE(s.st_mode)==0o750)
@@ -157,11 +163,43 @@ def activate(a):
         start(PRIMARY);start(WORKER);start(SIDE)
         oo,gg,aa,bb=hot.context(q,prior);hot.direct(q,oo,gg,aa,bb)
         core_held();print("OWNER_MANAGEMENT_ROLLBACK_OLD_PORTAL_SALES_READY",flush=True);raise
+def recover_projection(a):
+    # Previous native-confirmed release failed before portal/Caddy touch.
+    # Archive complete immutable failed state and exact unit bytes; no app stop.
+    need(os.geteuid()==0 and validpin(a.failed_plan_pin));core_held();queue_lock()
+    directory(STATE);q=json.loads(raw(STATE/"state.json"));p=q["plan"]
+    need(q["format"]=="WOKKER_OWNER_MANAGEMENT_PRIMARY_STATE_V1" and validpin(q["approval_pin"]) and q["plan_pin"]==a.failed_plan_pin==sha(canon(p)) and p["operator_sha256"]==OLD_OPERATOR_SHA and p["source_blobs"]==SOURCE_BLOBS)
+    need(not any(os.path.lexists(x) for x in (STATE/"applied.json",SIDE_DROP,WORK_DROP)))
+    need(sha(OLD_EXPORT_BODY)==p["export_unit_sha256"] and raw(EXPORT_UNIT)==OLD_EXPORT_BODY and sha(TIMER_BODY)==p["timer_sha256"] and raw(TIMER)==TIMER_BODY)
+    for n,h in SOURCE_BLOBS.items():need(blob(raw(STATE/"profile-source"/n))==h)
+    for n,h in OPS_BLOBS.items():need(blob(raw(STATE/n))==h)
+    need(sha(raw(STATE/"owner-source"/"owner.json"))==p["owner_receipt_sha256"])
+    for n in OWNER_NAMES:need(blob(raw(STATE/"owner-source"/n))==SOURCE_BLOBS[n])
+    review=module(STATE/"management_profile_review.py","old_management_profile_review")
+    need(blob(raw(review.HOT))==review.HOT_BLOB and blob(raw(review.OLD_GUARD))==review.OLD_GUARD_BLOB)
+    hot=module(review.HOT,"old_sales_static_hotfix");hq,prior=hot.load_state();o,guest,android,base=hot.context(hq,prior)
+    guard=module(review.OLD_GUARD,"old_primary_guard");gg,gq,aa,aq,ui,bb,phase=guard.native_state()
+    primary=guard.base_profile(gg,gq,aa,aq,ui,bb);side=hot.direct(hq,o,guest,android,base)
+    oq,_,sh,source,helper=o.load_state();_,_,worker=o.worker_status(guard,sh,helper,bb)
+    prev,_,v,r,b,st,op,db,peer,im,pub,h=bb
+    need(primary==p["primary_container_id"] and side==p["sidecar_container_id"] and worker==p["worker_id"] and sha(op.config()[0])==p["old_caddy_sha256"] and aa.raw(guard.DROP,0o644)==guard.DROP_BODY)
+    unit=cmd(["/usr/bin/systemctl","show",EXPORT_UNIT.name,"--property=ActiveState,SubState,Result"],ok=True).stdout.decode()
+    timer=cmd(["/usr/bin/systemctl","show",TIMER.name,"--property=ActiveState,UnitFileState"],ok=True).stdout.decode()
+    u=dict(x.split("=",1) for x in unit.splitlines());t=dict(x.split("=",1) for x in timer.splitlines())
+    need(u.get("ActiveState") in {"failed","inactive"} and t.get("ActiveState")=="inactive" and t.get("UnitFileState")=="disabled")
+    archive=STATE.with_name(STATE.name+"-projection-failed-"+a.failed_plan_pin[:16]);need(not os.path.lexists(archive))
+    write(STATE/"failed-projection.service",raw(EXPORT_UNIT));write(STATE/"failed-projection.timer",raw(TIMER))
+    write(STATE/"projection-failure-recovery.json",canon({"format":"WOKKER_OWNER_MANAGEMENT_FAILED_PROJECTION_ARCHIVE_V1","plan_pin":a.failed_plan_pin,"state_sha256":sha(raw(STATE/"state.json")),"primary_unchanged":True,"sales_unchanged":True,"worker_unchanged":True,"caddy_unchanged":True,"provider_calls":False,"business_writes":False}))
+    # Exact files only; no service start or public restart.
+    remove_exact(EXPORT_UNIT,OLD_EXPORT_BODY);remove_exact(TIMER,TIMER_BODY);cmd(["/usr/bin/systemctl","daemon-reload"])
+    os.rename(STATE,archive)
+    print("OWNER_MANAGEMENT_FAILED_PROJECTION_ARCHIVED_NO_PORTAL_CHANGES",a.failed_plan_pin,flush=True)
 def main():
-    a=argparse.ArgumentParser();a.add_argument("mode",choices=("review","activate"));a.add_argument("--source-dir",required=True);a.add_argument("--operator-dir",required=True);a.add_argument("--owner-id",type=int,required=True);a.add_argument("--owner-proof-sha",required=True);a.add_argument("--core-drain-proof-sha",required=True);a.add_argument("--approval-ref",required=True);a.add_argument("--review-receipt");a.add_argument("--approved-plan");v=a.parse_args()
+    a=argparse.ArgumentParser();a.add_argument("mode",choices=("review","activate","recover-projection"));a.add_argument("--source-dir",required=True);a.add_argument("--operator-dir",required=True);a.add_argument("--owner-id",type=int,required=True);a.add_argument("--owner-proof-sha",required=True);a.add_argument("--core-drain-proof-sha",required=True);a.add_argument("--approval-ref",required=True);a.add_argument("--review-receipt");a.add_argument("--approved-plan");a.add_argument("--failed-plan-pin");v=a.parse_args()
     if v.mode=="review":
         with contextlib.redirect_stdout(sys.stderr):p,*_=collect(v)
         print(json.dumps({"plan":p,"plan_pin":sha(canon(p))},sort_keys=True,separators=(",",":")))
+    elif v.mode=="recover-projection":recover_projection(v)
     else:activate(v)
 if __name__=="__main__":
     try:main()

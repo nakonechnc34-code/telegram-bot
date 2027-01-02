@@ -2,13 +2,13 @@
   "format": "WOKKER_STAGE_ONLY_PUBLIC_BUNDLE_V2",
   "repo": "nakonechnc34-code/telegram-bot",
   "pr": 1172,
-  "commit": "d53316f683b9bff13187294136a7d03c3a3d8eef",
+  "commit": "b35cf23c8f4c6acf3b5c3b80e2f7f13cb23056c7",
   "ci": {
-    "53203728313": [
-      "context-and-off"
-    ],
-    "53203728165": [
+    "53286056239": [
       "focused"
+    ],
+    "53286056257": [
+      "context-and-off"
     ]
   },
   "files": {

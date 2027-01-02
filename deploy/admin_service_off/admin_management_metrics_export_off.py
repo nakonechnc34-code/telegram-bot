@@ -8,6 +8,7 @@ import owner_management_status_donor as donor
 from admin_management_metrics_schema import validate,utc,ENV_NAMES
 OUT=Path("/run/wokker-admin-management-status-v1")
 VERSIONS=Path("/mnt/wokker-db-secure/wokker-management-version-map-v1.json")
+GITHUB_META=Path("/mnt/wokker-db-secure/wokker-management-github-metadata-v1.json")
 ENV_META=Path("/mnt/wokker-db-secure/wokker-management-env-metadata-v1.json")
 GID=11009
 UNITS={"portal":"wokker-employee-entry.service","sales_web":"wokker-sales-full-web.service",
@@ -42,7 +43,7 @@ def started(unit):
         return t.isoformat()
     except Exception:return None
 def versions():
-    result={k:{"version":None,"verified_at":None,"last_started_at":None} for k in UNITS}
+    result={k:{"version":None,"verified_at":None,"last_started_at":None,"branch":None,"cpu_tenths":None,"ram_bytes":None} for k in UNITS}
     if not os.path.lexists(VERSIONS):return result
     fd=os.open(VERSIONS,os.O_RDONLY|os.O_NOFOLLOW)
     with os.fdopen(fd,"rb") as f:
@@ -50,10 +51,10 @@ def versions():
         q=json.loads(f.read(10001),object_pairs_hook=donor.pairs)
     need(type(q)is dict and set(q)=={"format","modules"} and q["format"]=="WOKKER_MANAGEMENT_VERIFIED_VERSIONS_V1" and type(q["modules"])is dict and set(q["modules"])<=UNITS.keys())
     for k,v in q["modules"].items():
-        need(type(v)is dict and set(v)=={"version","verified_at","release_receipt_sha256"})
+        need(type(v)is dict and set(v) in ({"version","verified_at","release_receipt_sha256"},{"version","verified_at","release_receipt_sha256","branch"}))
         import re
         need(type(v["release_receipt_sha256"])is str and re.fullmatch(r"[a-f0-9]{64}",v["release_receipt_sha256"]) is not None and v["release_receipt_sha256"]!="0"*64)
-        result[k].update(version=v["version"],verified_at=v["verified_at"])
+        result[k].update(version=v["version"],verified_at=v["verified_at"],branch=v.get("branch"))
     return result
 def environment_metadata():
     # NEVER inspect process environ or systemctl Environment, never read
@@ -84,12 +85,38 @@ def recent_events():
             ok+=1
         except Exception:continue
     return sorted(out,key=lambda e:e["at"],reverse=True)[:20] if ok==len(donor.MARKERS) else None
+def unit_usage():
+    out={}
+    for key,unit in UNITS.items():
+        try:
+            p=subprocess.run(["/usr/bin/systemctl","show","--property=CPUUsageNSec,MemoryCurrent",unit],capture_output=True,timeout=3,env={"PATH":"/usr/bin:/bin","LANG":"C"},check=False)
+            need(p.returncode==0 and len(p.stdout)<=100)
+            d=dict(x.split("=",1) for x in p.stdout.decode("ascii").splitlines())
+            need(set(d)=={"CPUUsageNSec","MemoryCurrent"})
+            out[key]=(int(d["CPUUsageNSec"]) if d["CPUUsageNSec"].isdecimal() else None,int(d["MemoryCurrent"]) if d["MemoryCurrent"].isdecimal() else None,time.monotonic_ns())
+        except Exception:out[key]=(None,None,time.monotonic_ns())
+    return out
+def github_metadata():
+    result={"connected":None,"auto_deploy":None,"ci_required":None}
+    if not os.path.lexists(GITHUB_META):return result
+    fd=os.open(GITHUB_META,os.O_RDONLY|os.O_NOFOLLOW)
+    with os.fdopen(fd,"rb") as f:
+        s=os.fstat(f.fileno());need(GITHUB_META.resolve()==GITHUB_META and s.st_uid==s.st_gid==0 and stat.S_ISREG(s.st_mode) and stat.S_IMODE(s.st_mode)==0o600 and s.st_nlink==1 and 0<s.st_size<=10000)
+        q=json.loads(f.read(10001),object_pairs_hook=donor.pairs)
+    need(type(q)is dict and set(q)=={"format","observed_at","connected","auto_deploy","ci_required"} and q["format"]=="WOKKER_MANAGEMENT_GITHUB_METADATA_V1")
+    need(0<=(datetime.now(timezone.utc)-utc(q["observed_at"])).total_seconds()<=180)
+    return {k:q[k] for k in result}
 def projection():
     status=donor.read()
     m=versions()
     for k in m:m[k]["last_started_at"]=started(UNITS[k])
-    events=recent_events();server={"cpu_tenths":cpu(),"ram":ram(),"disk":{"system":disk("/"),"data":disk("/mnt/wokker-db-secure") if os.path.ismount("/mnt/wokker-db-secure") else None}}
-    result={"format":"WOKKER_MANAGEMENT_METRICS_V2","observed_at":now(),"server":server,"modules":m,"events":events,"environment":environment_metadata(),"management_write_api":False,"provider_calls":False}
+    first=unit_usage();hostcpu=cpu();second=unit_usage()
+    for k in m:
+        a,_,t=first[k];b,mem,u=second[k];m[k]["ram_bytes"]=mem
+        if a is not None and b is not None and b>=a and u>t:
+            value=round(1000*(b-a)/(u-t)/max(1,os.cpu_count() or 1));m[k]["cpu_tenths"]=value if 0<=value<=1000 else None
+    events=recent_events();server={"cpu_tenths":hostcpu,"ram":ram(),"disk":{"system":disk("/"),"data":disk("/mnt/wokker-db-secure") if os.path.ismount("/mnt/wokker-db-secure") else None}}
+    result={"format":"WOKKER_MANAGEMENT_METRICS_V2","observed_at":now(),"server":server,"modules":m,"events":events,"environment":environment_metadata(),"github":github_metadata(),"management_write_api":False,"provider_calls":False}
     return status,validate(result)
 def atomic(name,value):
     need(name in ("status.json","metrics.json"))

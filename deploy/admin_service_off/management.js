@@ -16,20 +16,21 @@
     if(value!=null){const p=el("progress",null,"meter");p.max=100;p.value=Math.min(100,Math.max(0,value));p.setAttribute("aria-label",label);c.append(p)}
     c.append(el("small",subtitle||"Нет свежих данных"));return c;
   }
-  function showResources(m){
+  function showResources(m,status){
     const s=m?.server;const r=$("resources");
     const disk=(label,d)=>resource(label,d?percent(d.used,d.total):null,null,d?gb(d.used)+" из "+gb(d.total):null);
-    r.replaceChildren(resource("CPU",s?s.cpu_tenths/10:null,null,s?"Текущая загрузка":null),resource("RAM",s?percent(s.ram.used,s.ram.total):null,null,s?gb(s.ram.used)+" из "+gb(s.ram.total):null),disk("Системный диск",s?.disk.system),disk("Хранилище данных",s?.disk.data));
+    r.replaceChildren(resource("CPU",s?s.cpu_tenths/10:null,null,s?"Текущая загрузка":null),resource("RAM",s?percent(s.ram.used,s.ram.total):null,null,s?gb(s.ram.used)+" из "+gb(s.ram.total):null),disk("Диски",s?.disk.system),(()=>{const a=el("article",null,"resource"),n=(status?.units?.portal?.active==="active"?1:0)+(salesState(status)==="active"?1:0)+(status?.units?.core?.active==="active"?1:0);a.append(el("h3","Модули"),el("strong",status?n+" / 3":"—"),el("small","Подтверждённые группы"));return a})());
   }
   function pillFor(kind){
     return el("span",states[kind]|| (kind==="partial"?"Частично":"Неизвестно"),"pill "+(kind==="active"?"good":kind==="failed"?"bad":["activating","reloading","maintenance","partial"].includes(kind)?"wait":""));
   }
   function moduleInfo(parent,m){
-    parent.append(line("Версия",m?.version?m.version.slice(0,12):"Не подтверждена"),line("Последний запуск",fmt(m?.last_started_at)),line("Версия проверена",fmt(m?.verified_at)));
+    parent.append(line("CPU / RAM",m?.cpu_tenths==null&&m?.ram_bytes==null?"—":(m?.cpu_tenths==null?"—":(m.cpu_tenths/10).toFixed(1)+"%")+" / "+gb(m?.ram_bytes)),line("Ветка",m?.branch||"Не подтверждена"),line("Версия",m?.version?m.version.slice(0,12):"Не подтверждена"),line("Последний запуск",fmt(m?.last_started_at)),line("Версия проверена",fmt(m?.verified_at)));
   }
+  function actions(card,core=false){const a=el("div",null,"module-actions");for(const label of ["Старт","Стоп","Рестарт"]){const b=el("button",label);b.disabled=true;b.title=core?"Ядро: только утверждённое обновление":"Только чтение; отдельное утверждение оператора";a.append(b);}for(const [title,hash] of [["Логи","#logs"],["Настройки","#more"]]){const link=el("a",title);link.href=hash;a.append(link);}card.append(a);}
   function standalone(root,key,status,metrics){
     const u=status?.units?.[key],m=metrics?.modules?.[key],card=el("article",null,"module"),head=el("div",null,"module-head");
-    head.append(el("h3",names[key]),pillFor(u?.active||"unknown"));card.append(head);moduleInfo(card,m);root.append(card);
+    head.append(el("h3",names[key]),pillFor(u?.active||"unknown"));card.append(head);moduleInfo(card,m);actions(card,key==="core");root.append(card);
   }
   function salesState(status){
     const a=status?.units?.sales_web?.active,b=status?.units?.sales_reader?.active;
@@ -50,7 +51,10 @@
       const part=el("div",null,"component"),top=el("div",null,"module-head");
       top.append(el("h4",key==="sales_web"?"Интерфейс":"Данные"),pillFor(status?.units?.[key]?.active||"unknown"));part.append(top);moduleInfo(part,metrics?.modules?.[key]);details.append(part);
     }
-    sale.append(details);root.append(sale);standalone(root,"core",status,metrics);
+    sale.append(details);actions(sale);root.append(sale);standalone(root,"core",status,metrics);
+    for(const label of ["CONTROL","Заказы","Расписание","Табель","Админ-панель"]){const c=el("article",null,"card other-module"),h=el("div",null,"module-head");h.append(el("h3",label),pillFor("unknown"));c.append(h,el("small","Нет подтверждённого состояния"));root.append(c);}
+    for(const c of root.querySelectorAll(".module")){const a=c.querySelector(".module-actions");const d=el("div",null,"module-detail");d.hidden=true;d.append(line("Технические работы","Не подтверждены"),line("Последняя ошибка","Нет подтверждения"),a);const b=el("button","Подробнее","module-toggle");b.type="button";b.setAttribute("aria-expanded","false");b.onclick=()=>{d.hidden=!d.hidden;b.setAttribute("aria-expanded",String(!d.hidden));};c.append(b,d);}
+
     const active=(status?.units?.portal?.active==="active"?1:0)+(salesState(status)==="active"?1:0)+(status?.units?.core?.active==="active"?1:0);
     $("active-count").textContent=status?String(active)+" / 3":"—";$("active-count").previousElementSibling.classList.toggle("good",active>0);
   }
@@ -68,9 +72,9 @@
       }
     }
   }
-  function showRelease(status){
+  function showRelease(status,metrics){
     const r=$("release");if(!status){message(r,"Нет свежего подтверждения выпуска.");return;}
-    r.replaceChildren(line("Sales · Интерфейс",phases[status.releases["sales-static-assets-v1"]]||"Неизвестно"),line("Обновление",fmt(status.observed_at)),line("Управление","Только чтение"));
+    const state=v=>v===true?"Да":v===false?"Нет":"Не подтверждено";r.replaceChildren(line("Репозиторий","WOKKER"),line("Подключён",state(metrics?.github?.connected)),line("Автовыпуск",state(metrics?.github?.auto_deploy)),line("CI обязателен",state(metrics?.github?.ci_required)),line("Sales · Интерфейс",phases[status.releases["sales-static-assets-v1"]]||"Неизвестно"),line("Обновление",fmt(status.observed_at)),line("Управление","Только чтение"));
   }
   function showEvents(status,metrics){
     const r=$("events");r.replaceChildren();
@@ -87,6 +91,10 @@
     }
     message(r,metrics?.events?.length===0?"Нет новых разрешённых меток.":"Нет свежего подтверждённого журнала.");
   }
+  let cachedStatus=null,cachedMetrics=null;
+  function logView(){const r=$("logs");r.replaceChildren();const q=$("log-filter").value;const events=cachedMetrics?.events;if(!events){message(r,"Нет свежего подтверждённого журнала.");return}for(const x of events.filter(x=>!q||x.unit===q)){const row=el("div",null,"event");row.append(el("b",markers[x.marker]||"Системная метка"),el("small",names[x.unit]),el("time",fmt(x.at)));r.append(row)}if(!r.children.length)message(r,"Нет разрешённых меток по фильтру.");}
+  function tab(){const key=location.hash.slice(1)||"overview";const page=["overview","modules","github","logs","more"].includes(key)?key:"overview";for(const n of document.querySelectorAll("[data-page]"))n.hidden=n.dataset.page!==page;for(const n of document.querySelectorAll("[data-tab]")){if(n.dataset.tab===page)n.setAttribute("aria-current","page");else n.removeAttribute("aria-current");}if(page==="logs")logView();}
+  window.addEventListener("hashchange",tab);$("log-filter").addEventListener("change",logView);tab();
   let busy=false;
   async function get(url,format){
     const r=await fetch(url,{credentials:"same-origin",cache:"no-store"});
@@ -102,7 +110,7 @@
     const notice=$("notice");notice.hidden=!!(status&&metrics);
     notice.textContent=a.reason?.message==="forbidden"?"Доступ предоставляется только владельцу.":!status?"Нет свежего статуса модулей.":!metrics?"Нагрузка, версии и время событий пока не подтверждены.":"";
     $("snapshot").textContent=status||metrics?"Обновлено: "+fmt(status?.observed_at||metrics?.observed_at)+" МСК":"Последняя проверка недоступна";
-    showResources(metrics);showModules(status,metrics);showEnvironment(metrics);showRelease(status);showEvents(status,metrics);
+    cachedStatus=status;cachedMetrics=metrics;showResources(metrics,status);showModules(status,metrics);showEnvironment(metrics);showRelease(status,metrics);showEvents(status,metrics);logView();
     $("refresh").disabled=false;busy=false;
   }
   $("refresh").addEventListener("click",refresh);void refresh();

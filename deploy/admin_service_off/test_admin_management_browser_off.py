@@ -46,14 +46,23 @@ async def run():
                             await page.get_by_text("37,4%",exact=True).wait_for(state="visible",timeout=20000)
                             assert await page.locator("#active-count").text_content()=="3 / 3"
                             assert await page.locator(".module").count()==3
+                            assert await page.locator(".module-actions button:disabled").count()==11
+                            assert await page.get_by_text("pilot/example",exact=True).count()>=2
+                            assert await page.locator(".bottom-nav").is_visible()
+                            assert not await page.locator("#module-list").is_visible()
+                            assert not await page.locator("#github").is_visible()
                             assert await page.get_by_text("WOKKER_PORTAL_SESSION_SECRET",exact=True).is_visible()
                             assert await page.get_by_text("Настроено · скрыто",exact=True).is_visible()
+                            await page.get_by_role("link",name="Модули",exact=True).click()
                             await page.locator(".module-sales summary").click()
                             await page.get_by_text("Интерфейс",exact=True).wait_for(state="visible")
                             assert await page.get_by_text("Данные",exact=True).is_visible()
                             assert await page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
                             await page.evaluate("document.querySelector('.eyebrow').textContent='ДЕМО · УСЛОВНЫЕ ДАННЫЕ'; document.querySelector('footer').textContent='WOKKER · Пример дизайна · Не реальные данные'")
-                            await page.screenshot(path=str(out/("mobile-demo.png" if mobile else "desktop-demo.png")),full_page=True,animations="disabled")
+                            for tab in ("overview","modules","github","logs","more"):
+                                await page.evaluate("(t)=>location.hash=t",tab)
+                                await page.wait_for_timeout(100)
+                                await page.screenshot(path=str(out/(("mobile-" if mobile else "desktop-")+tab+"-demo.png")),full_page=True,animations="disabled")
                             await c.close()
                         c=await ctx(False,"A"*43);page=await c.new_page()
                         await page.goto(origin+"/admin",wait_until="domcontentloaded")

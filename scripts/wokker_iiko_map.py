@@ -192,7 +192,17 @@ def main():
             *(read_csv(getattr(args, key), key) for key in HEADS), args.valid_from, args.valid_until,
             read_csv(args.anchors, "anchors") if args.anchors else (), explain=args.report_only,
         )
-        print(json.dumps(dict(stats), ensure_ascii=False, sort_keys=True))
+        # Only known aggregate counters may appear in an operator report.
+        fields = (
+            "wokker_outside_or_missing", "iiko_ineligible_outside_or_missing",
+            "duplicate_groups_excluded", "wokker_ambiguous_rows", "unmatched_attendance_groups_excluded",
+            "wokker_unmatched_code_not_in_export", "wokker_unmatched_unique_other_organization",
+            "wokker_unmatched_unproven", "onboarding_ambiguous", "onboarding_conflict_existing_anchor",
+            "onboarding_unverified", "onboarding_confirmed_missing", "matched_employees",
+            "mapped_restaurants", "restaurants_without_matches", "wokker_export_rows",
+        )
+        counts = {field: int(stats[field]) for field in fields if field in stats}
+        print(json.dumps(counts, ensure_ascii=False, sort_keys=True))
         if args.report_only:
             return 0
         if not result["restaurants"]:

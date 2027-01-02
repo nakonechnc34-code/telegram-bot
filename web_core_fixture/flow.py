@@ -101,7 +101,10 @@ def scenario(node):
         directory=Path(tmp);cert=directory/"cert.pem";key=directory/"key.pem"
         subprocess.run(["/usr/bin/openssl","req","-x509","-newkey","rsa:2048","-nodes","-keyout",str(key),"-out",str(cert),"-days","1","-subj","/CN=127.0.0.1","-addext","subjectAltName=IP:127.0.0.1"],env=ENV,capture_output=True,timeout=3,check=True)
         s=ThreadingHTTPServer(("127.0.0.1",0),Fixture);s.fixture_token=secrets.token_hex(16)
-        ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain(cert,key);s.socket=ctx.wrap_socket(s.socket,server_side=True)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ctx.load_cert_chain(cert, key)
+        s.socket = ctx.wrap_socket(s.socket, server_side=True)
         t=threading.Thread(target=s.serve_forever,daemon=True);t.start()
         def execute(mode,valid=True,token=None):
             s.mode=mode

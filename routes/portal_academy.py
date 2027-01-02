@@ -69,9 +69,9 @@ def register_academy(app, frontend, can_open, upload_dir=None):
             return web.Response(status=404, headers=HEADERS)
         if not await _run(_published_attachment, int(raw_id), filename):
             return web.Response(status=404, headers=HEADERS)
-        base = upload_dir.resolve()
-        path = (base / filename).resolve()
-        if path.parent != base or not path.is_file():
+        from utils.upload_paths import upload_file
+        path = upload_file(upload_dir, filename)
+        if path is None:
             return web.Response(status=404, headers=HEADERS)
         return web.FileResponse(path, headers={
             **HEADERS, "Content-Type": "application/octet-stream",

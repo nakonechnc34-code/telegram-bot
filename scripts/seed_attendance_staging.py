@@ -1,4 +1,5 @@
 """Manual staging-only seed. Run from repository root with original XLSX.
+Supply STAGING_SEED_PASSWORD_{SHR01,SSA01,STU01,SUS01} via protected environment for new role accounts.
 Dry run by default; --apply commits. Never copies names or passwords from Excel.
 """
 import argparse
@@ -45,7 +46,6 @@ def main():
         raise SystemExit("Unexpected workbook dimensions; refusing seed")
     if len({int(n) for n in employees}) != len(employees):
         raise SystemExit("Ambiguous normalized personnel numbers")
-    credentials = []
     conn = psycopg2.connect(dsn)
     try:
         with conn.cursor() as cur:
@@ -76,12 +76,14 @@ def main():
                         raise RuntimeError("Account collision; no changes committed")
                     return existing[0]
                 password = secrets.token_urlsafe(24)
+                if access and args.apply:
+                    password = os.environ.get("STAGING_SEED_PASSWORD_" + login.upper(), "")
+                    if len(password) < 20:
+                        raise SystemExit("Set a unique staging password of at least 20 characters for " + login)
                 cur.execute("""INSERT INTO users(login,password_hash,full_name,position,restaurant_key,personnel_number,is_admin,is_super_admin,permissions,payment_type)
                     VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,'hourly') RETURNING user_id""",
                     (login,hash_password(password),name,position,restaurant,number,admin,super_admin,Json({"timesheet_access":True} if access else {})))
                 uid = cur.fetchone()[0]
-                if access:
-                    credentials.append((login,password))
                 return uid
 
             first = next(iter(keys.values()))
@@ -97,8 +99,6 @@ def main():
         if args.apply:
             conn.commit()
             print("Seed committed: 56 employees, 15 restaurants, 4 role accounts")
-            for login,password in credentials:
-                print(login,password)
         else:
             conn.rollback()
             print("Dry run successful; all changes rolled back")

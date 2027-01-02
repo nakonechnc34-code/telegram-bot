@@ -24,6 +24,8 @@ on:
       - 'docs/sql/stoplists-outbox-review-only.sql'
       - '.github/workflows/stoplists-outbox-postgres.yml'
   workflow_dispatch:
+permissions:
+  contents: read
 jobs:
   isolated:
     runs-on: ubuntu-24.04

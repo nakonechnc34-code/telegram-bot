@@ -527,7 +527,15 @@ document.addEventListener('DOMContentLoaded', () => {
                 employees:dialog.querySelector('[name="wk-employees"]').checked
             });
             apply();
-            try { localStorage.setItem(key,JSON.stringify(settings)); }
+            // Persist only the five display choices, never arbitrary form values.
+            const appearance = {
+                theme: settings.theme === 'dark' ? 'dark' : 'light',
+                density: settings.density === 'compact' ? 'compact' : 'standard',
+                quick: settings.quick === true,
+                questions: settings.questions === true,
+                employees: settings.employees === true
+            };
+            try { localStorage.setItem(key, JSON.stringify(appearance)); }
             catch (_) { status.textContent='Настройки применены, но браузер не разрешил их сохранить.'; return; }
             dialog.close();
         });

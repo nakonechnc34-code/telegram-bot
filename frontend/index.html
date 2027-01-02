@@ -401,6 +401,10 @@ function buildProtectedMediaUrl(url) {
 }
 
 function sanitizeStandardHtml(html) {
+  return standardContent(html, false);
+}
+
+function standardContent(html, plainText) {
   if (!html) return '';
   const allowedTags = new Set([
     'P', 'BR', 'DIV', 'SPAN', 'B', 'STRONG', 'I', 'EM', 'U',
@@ -454,7 +458,7 @@ function sanitizeStandardHtml(html) {
   for (const child of Array.from(template.content.childNodes)) {
     out.appendChild(cleanNode(child));
   }
-  return out.innerHTML;
+  return plainText ? out.textContent : out.innerHTML;
 }
 
 let _toastTimer = null;
@@ -1361,7 +1365,7 @@ function drawStandardsList() {
           ${s.number ? `<div class="std-number">${esc(s.number)}</div>` : ''}
           <div class="std-group-tag">${esc(s.group_name || 'Общее')}</div>
           <div class="std-title">${esc(s.title)}</div>
-          <div class="std-snippet">${esc((s.body || '').replace(/<[^>]*>?/gm, ''))}</div>
+          <div class="std-snippet">${esc(standardContent(s.body, true))}</div>
         </div>
       </div>
     `;

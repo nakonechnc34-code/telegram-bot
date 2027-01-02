@@ -344,9 +344,13 @@ function render({moveFocus=false, restore=null}={}) {
     if(state.depth){history.back();}
     else{history.replaceState({view},"",stateUrl({view}));lastState=history.state;render({moveFocus:true,restore:rowId(item)});}
   }:null;
-  if(item)({directory:restaurantDetail,news:readNews,standards:readStandard}[view])(container,item);
-  else if(view==="profile")profile(container,epoch);
-  else ({directory,news,standards}[view])(container);
+  switch(view){
+    case "directory": item ? restaurantDetail(container,item) : directory(container); break;
+    case "news": item ? readNews(container,item) : news(container); break;
+    case "standards": item ? readStandard(container,item) : standards(container); break;
+    case "profile": profile(container,epoch); break;
+    default: return;
+  }
   document.title=(id("heading").textContent||"Wokker")+" · Wokker";
   id("workspace-view").hidden=false;
   if(moveFocus){

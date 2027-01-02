@@ -17,7 +17,7 @@ const test=base.extend({
       const response=result?.__response;
       res.writeHead(response?.status||200,{'Content-Type':'application/json','Cache-Control':'no-store'});
       res.end(JSON.stringify(response?.json??result));
-     }catch(e){res.writeHead(500,{'Content-Type':'application/json'});res.end(JSON.stringify({error:String(e)}));}
+     }catch {res.writeHead(500,{'Content-Type':'application/json'});res.end(JSON.stringify({error:'Upload failed'}));}
     });return;
    }
    if(req.url!=='/api/control/checks/operational/download'||req.method!=='POST'){res.writeHead(404,{'Content-Type':'text/plain'});res.end('Not found');return}

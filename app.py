@@ -526,6 +526,10 @@ async def handle_admin_css(request):
     )
 
 
+async def handle_dompurify_js(request):
+    return await _send_static_file("purify.min.js", "application/javascript")
+
+
 async def handle_admin_js(request):
     data, mtime = _serve_file(
         "admin.js",
@@ -848,6 +852,7 @@ app.router.add_get("/schedule.js", handle_schedule_js)
 app.router.add_get("/admin", handle_admin_page)
 app.router.add_get("/admin/", handle_admin_page)
 app.router.add_get("/admin.css", handle_admin_css)
+app.router.add_get("/purify.min.js", handle_dompurify_js)
 app.router.add_get("/admin.js", handle_admin_js)
 app.router.add_get("/admin-stoplists-draft.js", handle_admin_stoplists_draft_js)
 app.router.add_get("/admin-soft-depth.css", handle_admin_soft_depth_css)

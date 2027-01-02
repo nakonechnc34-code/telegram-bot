@@ -1,0 +1,20 @@
+name: WOKKER release host review OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/wokker_control_plane_off/**'
+      - '.github/workflows/wokker-release-host-review-off.yml'
+permissions: {contents: read}
+jobs:
+  isolated:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: sudo env PYTHONPATH="$PWD/deploy/wokker_control_plane_off" "$(command -v python)" -B deploy/wokker_control_plane_off/test_release_host_review_off.py -v

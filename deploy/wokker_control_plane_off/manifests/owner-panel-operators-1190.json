@@ -1,0 +1,17 @@
+{
+  "format": "WOKKER_STAGE_ONLY_PUBLIC_BUNDLE_V2",
+  "repo": "nakonechnc34-code/telegram-bot",
+  "pr": 1190,
+  "commit": "c1362380e01e93fef0e63aa1f3c0e1cdc0df0106",
+  "ci": {
+    "53292923828": [
+      "source-review"
+    ]
+  },
+  "files": {
+    "deploy/owner_management_primary_off/management_profile_review.py": "353b82dd413c71aef1268db73322b9de656beae8d028f45b2859a909df691b56",
+    "deploy/owner_management_primary_off/management_primary_restart_guard.py": "98068d13561a682b21df45d821430c2782c1178c155d8be1d6a9a50343256bee",
+    "deploy/owner_management_primary_off/management_sales_supervisor.py": "8828ed9be2ceb36145402a4a7ed32c1a38e7ef95608dc12b8180258e9ef6fa00",
+    "deploy/owner_management_primary_off/management_release_off.py": "0b40116db34601f1d8e98b366a3f89ac4122ea95d93b26e4162fd6757c942560"
+  }
+}

@@ -27,6 +27,8 @@ def test_original_exact_and_off():
     with pytest.raises(ValueError):OrdersMount(object())
 
 def test_native_pg(monkeypatch):
+    if os.getenv("ORDERS_READER_PG17_DSN") is None and os.getenv("GITHUB_JOB") != "pg17":
+        pytest.skip("requires dedicated disposable Orders PostgreSQL 17 fixture")
     assert os.getenv("CI")=="true" and os.getenv("ORDERS_READER_PG17_DSN")==os.getenv("DATABASE_URL")==DSN
     monkeypatch.setenv("WOKKER_PORTAL_SESSION_SECRET","0123456789abcdef"*4)
     for k in ("WOKKER_PORTAL_PILOT","WOKKER_PORTAL_PRIMARY","WOKKER_NATIVE_EMPLOYEE_PILOT"):monkeypatch.setenv(k,"1")

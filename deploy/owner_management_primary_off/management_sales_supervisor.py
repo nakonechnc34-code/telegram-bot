@@ -33,6 +33,10 @@ def context(require_worker=True,require_primary=True):
 def worker_run():
     hot,q,o,g,sh,helper,guest,android,base,m,p,cid=context(False)
     if cid is None:
+        # During rollout absence is a HOLD; only an already applied release may
+        # recreate the previously approved worker during a future reboot.
+        proof=json.loads(raw(MGMT/"applied.json"));state=g.management_state()
+        need(proof["format"]=="WOKKER_OWNER_MANAGEMENT_PRIMARY_APPLIED_V1" and proof["plan_pin"]==state["plan_pin"] and proof["worker_id"]==state["plan"]["worker_id"] and proof["provider_calls"] is proof["business_writes"] is proof["session_revoke"] is False)
         need(not m.SOCKET.exists())
         if not m.SOCKET_DIR.exists():m.SOCKET_DIR.mkdir(mode=0o700);os.chown(m.SOCKET_DIR,10008,19002);os.chmod(m.SOCKET_DIR,0o2750)
         d=m.SOCKET_DIR.lstat();need(d.st_uid==10008 and d.st_gid==19002 and stat.S_IMODE(d.st_mode)==0o2750 and not list(m.SOCKET_DIR.iterdir()))

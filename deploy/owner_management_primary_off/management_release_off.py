@@ -6,7 +6,7 @@ import argparse,contextlib,hashlib,importlib.util,json,os,re,stat,subprocess,sys
 from pathlib import Path
 STATE=Path("/mnt/wokker-db-secure/employee-owner-management-v1")
 SOURCE_BLOBS={"Caddyfile.old-exact":"5b7413de5399a15876b4397d395f9e521ef1cab6","public_employee_management_runtime.py":"6a97d602fbb9a67a2cb7e480610bedae3e830c7d","owner_management_status_donor.py":"c56ba7fdba42bbcaad4c7d4904daffd4ed33ee6e","admin_management_status.py":"077033bd6ba720cc16d98a2daf6733317ca86d88","admin_management_metrics_schema.py":"6e24c93250730fceb6ae9211cb670e64930885f5","admin_management_metrics_export_off.py":"2aa5c56d892ee5b1c671d3941d8c37609d2b6305","management.html":"0158bd0ac2e8eef26a7d534e46a9dabd344bb9b0","management.css":"7c6e453d998753c2a7588769e04565decd17c6d1","management.js":"514dbcddb8ab572b952b5369abcd40c4d01bbce7","Caddyfile.employee-management":"74304fdd29cf104620edc65231dfd4f9ff05dc55"}
-OPS_BLOBS={"management_profile_review.py":"747002b195b3b440b45ebb97476d856857746513","management_primary_restart_guard.py":"cd5996d14af3106a2454279e884f33430b7ad212","management_sales_supervisor.py":"1ae6395b6639eeb28d86af6eb6a775c7eca2e644"}
+OPS_BLOBS={"management_profile_review.py":"747002b195b3b440b45ebb97476d856857746513","management_primary_restart_guard.py":"cd5996d14af3106a2454279e884f33430b7ad212","management_sales_supervisor.py":"a3b8d839edf26bf4733eb06d9a236e68232c5fdc"}
 OWNER_NAMES=("owner_management_status_donor.py","admin_management_status.py","admin_management_metrics_schema.py","management.html","management.css","management.js")
 UID=19002
 PRIMARY="wokker-employee-entry.service";SIDE="wokker-sales-full-web.service";WORKER="wokker-sales-full-reader-supervisor.service";CORE="wokker-core-persistent-standing.service"

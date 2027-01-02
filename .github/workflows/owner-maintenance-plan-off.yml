@@ -1,0 +1,19 @@
+name: Owner module maintenance plan OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/admin_service_off/maintenance_plan_off.py'
+      - 'deploy/admin_service_off/test_maintenance_plan_off.py'
+      - '.github/workflows/owner-maintenance-plan-off.yml'
+permissions: {contents: read}
+jobs:
+  plan-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: PYTHONPATH=deploy/admin_service_off python -B deploy/admin_service_off/test_maintenance_plan_off.py

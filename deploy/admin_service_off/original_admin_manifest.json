@@ -1,0 +1,1075 @@
+{
+  "format": "WOKKER_ADMIN_ORIGINAL_OFF_MANIFEST_V1",
+  "original_anchor": "65f2deff806eac5ce31913ce66597437baf08af8",
+  "central_anchor": "4e6c712c368ef3c9a3b3fcc08a201a9dcec89bb2",
+  "source_sha256": {
+    "config.py": "35049830a0297c0ddbc2977ab76bd5edece88b703440910e0e345b5cb7b5a658",
+    "db.py": "3e2f48c009c529fbbad64088b6dda8b68965c538947847a579b783bbc09c93ed",
+    "deploy/closed_portal_owner_off/private_employee_launcher.py": "be9eac355d935ee4b9a4bc6b5c2299782218017ac6ca43afc213c6336e6a3066",
+    "deploy/closed_portal_owner_off/public_proxy_guard_off.py": "881cb072a772cf3fac4bea1fe6ccbbf232c9a492d19f8a0c276edd1c12d6d9c5",
+    "frontend/admin-dashboard-soft-depth.js": "c9985b48d2a4a98f8cbeecfa6983fc0b1c7ec3ec0427c66b68bd7ecdcaea6348",
+    "frontend/admin-soft-depth.css": "653d55489a15a863c6847e5258c94ac0b0b0c502f8dcd8b78d3be942065f64e0",
+    "frontend/admin-stoplists-draft.js": "5326a05862b84bc65a1c8270cfbe53a248a2e71bbdaab280e56844b9226c6370",
+    "frontend/admin-vendor-reviews.html": "e0e78f4becc5897235fc71eb4da87d01e533ee7010e5bf90fac747a512855b5c",
+    "frontend/admin-vendor-reviews.js": "dbf4250b36efd7ee29541085ee5ea0419fe3f1263cd49c37459cc63508734e50",
+    "frontend/admin-yandex-collector.js": "15a2ffb0131d3d6121d5705f3781cc1b4e1a5704e11f860269d970f537dc6b78",
+    "frontend/admin-yandex-ratings.html": "eba77781aa4a0c2c4afd4a03571d5e576dd78409ebd7156cf0bca5fadb6cd7ac",
+    "frontend/admin-yandex-ratings.js": "72e96256acaf97bd8857c5e6edddbb93ef0d3f10150749946c29cb40bb1d2cc7",
+    "frontend/admin.css": "350b4674ddfdbaeb21548654782147ce157012b5c93813bb66f82af1776b56db",
+    "frontend/admin.html": "ccf35714a39bc8d428a295932308ca4a2bd75ad414cd8786ccdd47ad3f3febe2",
+    "frontend/admin.js": "c11c5cc883276b408af8da8697faaa867c0e221ad8c426f96c452969c926fc1e",
+    "frontend/icon-192.svg": "dad40ae6d113952100e0066e123bdfbfd129aaf97f17cd8de4ecc4a127b49cb4",
+    "frontend/manifest.json": "28cce1dcb0bab984806436248549daa94511faaec7c1d03bd546f9f7d97bf314",
+    "middleware/auth.py": "9cde04ed1fcc7c486b181f871fb6ab959e55247e0881d4d28630e9b973d13baf",
+    "routes/academy.py": "099697ccddba3ff9921a43986efd14552e5bcdcb84d8bb75653b9f30b80acb7d",
+    "routes/auth.py": "34e8ea546afa45a8cbdc7bd7ddf35925b499478c1d7d90cd3f65e30c37992dd8",
+    "routes/content.py": "7d58d5f15210314b7b868da35e092a00f525b6205e58b338a7129819b7755d38",
+    "routes/core.py": "2a8bd0c5e8a21ac854180773d82ee0b7afbf3a5d639a89f946eccb86f38b8a45",
+    "routes/medbooks.py": "ce39e548bee388667f85ec1b1243134aff13ff2abc4b5270537f8ae2d97bad01",
+    "routes/mobile_medbook_grants.py": "7719fde341a1d8bd7fbad68564606d3061e85ead24e88cdfb461ab898af844b1",
+    "routes/notification_positions.py": "1435ce93f06d197c01e76c1b169bee8e4ca8406ade9248ceebe517076ad9ebad",
+    "routes/portal_original.py": "de4e7923edefcf1e7787829060296a279e85357dc1bb14f12dc60b1d2c699602",
+    "routes/portal_pilot.py": "8888b10104744d00921268b87628164e5f06c926f864d40699e4a4fa127170bf",
+    "routes/portal_session.py": "a0bab268fcfaa8951e2a59ae19a18c3da72aa93126d763a37f2ddb46f3a3e100",
+    "routes/stoplists_draft.py": "cd09097cf5321699660971566364a75dd53ceb348b98fa471980149859c18688",
+    "routes/users.py": "e2a4f782c65a431f885e0e648a13d8ac73e914f12e946b60e0ccf9578e59662a",
+    "routes/vendor_reviews.py": "f4eaa027f05ca119b2deb21082e25eacb51b8d8326b0bec8bc4ee4ec4ce64cf5",
+    "routes/yandex_collector.py": "0d93207d6d9903424c324bfd260c76ffaa06a8d23b3584e6e755f28bc2271ec6",
+    "routes/yandex_ratings.py": "121e693f3f8d5c21118bdd6bc68f044d7c63aab3132a3137ef0c210d4a37bab7",
+    "utils/auth_helpers.py": "0ef83ccbb7ea868da3a86baeb525f4ecb73f43287c1c32b13275dabe45d51235",
+    "utils/native_employee_pilot.py": "42d155c64b038ffb0616393f28e338ff1f3bd03bcee6a330ddd1ad2a5c0549ba",
+    "utils/operations_roles.py": "079e01abf1ed5f3e49c77e5449da1968a8b09d99a11696dbad6b4db57b5b9a4e",
+    "utils/portal_policy.py": "f10775784b6016553c7651ff1562e26036fc1ed6a8e445a26547964ba2399231",
+    "utils/portal_staff_orders_policy.py": "c795553249ac542b693ec02a4cac58d7eff345e334217b9e14fbb4a7728434bc",
+    "utils/workspace_permissions.py": "5b9039a001966c423191a2fceb0fb6c09e2394640a8e553e8740cf2166040640"
+  },
+  "route_order": [
+    "routes.auth",
+    "routes.users",
+    "routes.medbooks",
+    "routes.mobile_medbook_grants",
+    "routes.content",
+    "routes.core",
+    "routes.notification_positions",
+    "routes.stoplists_draft",
+    "routes.academy",
+    "routes.vendor_reviews",
+    "routes.yandex_ratings",
+    "routes.yandex_collector"
+  ],
+  "routes": [
+    {
+      "method": "POST",
+      "path": "/api/admin/login",
+      "pattern": "/api/admin/login",
+      "module": "routes.auth",
+      "handler": "handle_auth_login_admin",
+      "kind": "LEGACY_LOGIN_FORBIDDEN"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/me",
+      "pattern": "/api/admin/me",
+      "module": "routes.auth",
+      "handler": "handle_admin_me",
+      "kind": "IDENTITY_ONLY"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/users",
+      "pattern": "/api/admin/users",
+      "module": "routes.users",
+      "handler": "handle_admin_users",
+      "kind": "PRIVATE_READ_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/user/first-login-mode",
+      "pattern": "/api/admin/user/first-login-mode",
+      "module": "routes.users",
+      "handler": "handle_first_login_mode",
+      "kind": "IDENTITY_ONLY"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/user/create",
+      "pattern": "/api/admin/user/create",
+      "module": "routes.users",
+      "handler": "handle_admin_user_create",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/user/get",
+      "pattern": "/api/admin/user/get",
+      "module": "routes.users",
+      "handler": "handle_admin_user_get",
+      "kind": "PRIVATE_READ_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/user/password-reset",
+      "pattern": "/api/admin/user/password-reset",
+      "module": "routes.users",
+      "handler": "handle_admin_reset_employee_password",
+      "kind": "CREDENTIAL_CHANGE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/user/update",
+      "pattern": "/api/admin/user/update",
+      "module": "routes.users",
+      "handler": "handle_admin_user_update",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/user/fire",
+      "pattern": "/api/admin/user/fire",
+      "module": "routes.users",
+      "handler": "handle_admin_user_fire",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/user/restore",
+      "pattern": "/api/admin/user/restore",
+      "module": "routes.users",
+      "handler": "handle_admin_user_restore",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/dashboard",
+      "pattern": "/api/admin/dashboard",
+      "module": "routes.users",
+      "handler": "handle_admin_dashboard",
+      "kind": "PRIVATE_READ_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/reports",
+      "pattern": "/api/admin/reports",
+      "module": "routes.users",
+      "handler": "handle_admin_reports",
+      "kind": "PRIVATE_READ_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/dashboard/summary",
+      "pattern": "/api/admin/dashboard/summary",
+      "module": "routes.users",
+      "handler": "handle_admin_dashboard_summary",
+      "kind": "PRIVATE_READ_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/positions",
+      "pattern": "/api/admin/positions",
+      "module": "routes.users",
+      "handler": "handle_admin_positions",
+      "kind": "PRIVATE_READ_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/position/add",
+      "pattern": "/api/admin/position/add",
+      "module": "routes.users",
+      "handler": "handle_admin_position_add",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/position/archive",
+      "pattern": "/api/admin/position/archive",
+      "module": "routes.users",
+      "handler": "handle_admin_position_archive",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/questions",
+      "pattern": "/api/admin/questions",
+      "module": "routes.users",
+      "handler": "handle_admin_questions",
+      "kind": "PRIVATE_READ_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/medbooks",
+      "pattern": "/api/admin/medbooks",
+      "module": "routes.medbooks",
+      "handler": "handle_admin_medbooks",
+      "kind": "PRIVATE_READ_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/medbook/get",
+      "pattern": "/api/admin/medbook/get",
+      "module": "routes.medbooks",
+      "handler": "handle_admin_medbook_get",
+      "kind": "PRIVATE_READ_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/medbook/save",
+      "pattern": "/api/admin/medbook/save",
+      "module": "routes.medbooks",
+      "handler": "handle_admin_medbook_save",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/medbook/reference/add",
+      "pattern": "/api/admin/medbook/reference/add",
+      "module": "routes.medbooks",
+      "handler": "handle_admin_medbook_ref_add",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/medbook/reference/update",
+      "pattern": "/api/admin/medbook/reference/update",
+      "module": "routes.medbooks",
+      "handler": "handle_admin_medbook_ref_update",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/medbook/reference/delete",
+      "pattern": "/api/admin/medbook/reference/delete",
+      "module": "routes.medbooks",
+      "handler": "handle_admin_medbook_ref_delete",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/mobile-medbook-grant/read",
+      "pattern": "/api/admin/mobile-medbook-grant/{operation:read|save|diagnostics}",
+      "module": "routes.mobile_medbook_grants",
+      "handler": "handle",
+      "kind": "PRIVATE_READ_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/mobile-medbook-grant/save",
+      "pattern": "/api/admin/mobile-medbook-grant/{operation:read|save|diagnostics}",
+      "module": "routes.mobile_medbook_grants",
+      "handler": "handle",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/mobile-medbook-grant/diagnostics",
+      "pattern": "/api/admin/mobile-medbook-grant/{operation:read|save|diagnostics}",
+      "module": "routes.mobile_medbook_grants",
+      "handler": "handle",
+      "kind": "PRIVATE_READ_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/content-image",
+      "pattern": "/api/admin/content-image",
+      "module": "routes.content",
+      "handler": "handle_admin_content_image",
+      "kind": "FILE_SCOPE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/news/list",
+      "pattern": "/api/admin/news/list",
+      "module": "routes.content",
+      "handler": "handle_admin_news_list",
+      "kind": "PRIVATE_READ_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/news",
+      "pattern": "/api/admin/news",
+      "module": "routes.content",
+      "handler": "handle_admin_news_list",
+      "kind": "PRIVATE_READ_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/news/create",
+      "pattern": "/api/admin/news/create",
+      "module": "routes.content",
+      "handler": "handle_admin_news_create",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/news/add",
+      "pattern": "/api/admin/news/add",
+      "module": "routes.content",
+      "handler": "handle_admin_news_create",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/news/update",
+      "pattern": "/api/admin/news/update",
+      "module": "routes.content",
+      "handler": "handle_admin_news_update",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/news/delete",
+      "pattern": "/api/admin/news/delete",
+      "module": "routes.content",
+      "handler": "handle_admin_news_delete",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/news/approve",
+      "pattern": "/api/admin/news/approve",
+      "module": "routes.content",
+      "handler": "handle_admin_news_approve",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/news/reject",
+      "pattern": "/api/admin/news/reject",
+      "module": "routes.content",
+      "handler": "handle_admin_news_reject",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/content/moderate-batch",
+      "pattern": "/api/admin/content/moderate-batch",
+      "module": "routes.content",
+      "handler": "handle_admin_content_moderate_batch",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/standards/list",
+      "pattern": "/api/admin/standards/list",
+      "module": "routes.content",
+      "handler": "handle_admin_standards_list",
+      "kind": "PRIVATE_READ_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/standards",
+      "pattern": "/api/admin/standards",
+      "module": "routes.content",
+      "handler": "handle_admin_standards_list",
+      "kind": "PRIVATE_READ_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/standard/import-docx",
+      "pattern": "/api/admin/standard/import-docx",
+      "module": "routes.content",
+      "handler": "handle_admin_standard_import_docx",
+      "kind": "FILE_SCOPE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/standard/add",
+      "pattern": "/api/admin/standard/add",
+      "module": "routes.content",
+      "handler": "handle_admin_standard_add",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/standard/update",
+      "pattern": "/api/admin/standard/update",
+      "module": "routes.content",
+      "handler": "handle_admin_standard_update",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/standard/delete",
+      "pattern": "/api/admin/standard/delete",
+      "module": "routes.content",
+      "handler": "handle_admin_standard_delete",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/standard/approve",
+      "pattern": "/api/admin/standard/approve",
+      "module": "routes.content",
+      "handler": "handle_admin_standard_approve",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/standard/reject",
+      "pattern": "/api/admin/standard/reject",
+      "module": "routes.content",
+      "handler": "handle_admin_standard_reject",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/faq",
+      "pattern": "/api/admin/faq",
+      "module": "routes.content",
+      "handler": "handle_faq",
+      "kind": "PRIVATE_READ_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/faq/save",
+      "pattern": "/api/admin/faq/save",
+      "module": "routes.content",
+      "handler": "handle_admin_faq_save",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/faq/add",
+      "pattern": "/api/admin/faq/add",
+      "module": "routes.content",
+      "handler": "handle_admin_faq_save",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/faq/delete",
+      "pattern": "/api/admin/faq/delete",
+      "module": "routes.content",
+      "handler": "handle_admin_faq_delete",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/certification/questions",
+      "pattern": "/api/admin/certification/questions",
+      "module": "routes.content",
+      "handler": "handle_admin_certification_questions",
+      "kind": "PRIVATE_READ_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/certification",
+      "pattern": "/api/admin/certification",
+      "module": "routes.content",
+      "handler": "handle_admin_certification_questions",
+      "kind": "PRIVATE_READ_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/certification/question/save",
+      "pattern": "/api/admin/certification/question/save",
+      "module": "routes.content",
+      "handler": "handle_admin_certification_question_save",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/certification/add",
+      "pattern": "/api/admin/certification/add",
+      "module": "routes.content",
+      "handler": "handle_admin_certification_question_save",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/certification/question/delete",
+      "pattern": "/api/admin/certification/question/delete",
+      "module": "routes.content",
+      "handler": "handle_admin_certification_question_delete",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/certification/delete",
+      "pattern": "/api/admin/certification/delete",
+      "module": "routes.content",
+      "handler": "handle_admin_certification_question_delete",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/restaurants",
+      "pattern": "/api/admin/restaurants",
+      "module": "routes.core",
+      "handler": "handle_admin_restaurants",
+      "kind": "PRIVATE_READ_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/restaurant/add",
+      "pattern": "/api/admin/restaurant/add",
+      "module": "routes.core",
+      "handler": "handle_admin_restaurant_add",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/restaurant/update",
+      "pattern": "/api/admin/restaurant/update",
+      "module": "routes.core",
+      "handler": "handle_admin_restaurant_update",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/restaurant/integrations",
+      "pattern": "/api/admin/restaurant/integrations",
+      "module": "routes.core",
+      "handler": "handle_admin_restaurant_integrations",
+      "kind": "CREDENTIAL_CHANGE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/restaurant/tu",
+      "pattern": "/api/admin/restaurant/tu",
+      "module": "routes.core",
+      "handler": "handle_admin_restaurant_tu",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/restaurant/status",
+      "pattern": "/api/admin/restaurant/status",
+      "module": "routes.core",
+      "handler": "handle_admin_restaurant_status",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/citizenships",
+      "pattern": "/api/admin/citizenships",
+      "module": "routes.core",
+      "handler": "handle_admin_citizenships",
+      "kind": "PRIVATE_READ_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/citizenship/add",
+      "pattern": "/api/admin/citizenship/add",
+      "module": "routes.core",
+      "handler": "handle_admin_citizenship_add",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/citizenship/delete",
+      "pattern": "/api/admin/citizenship/delete",
+      "module": "routes.core",
+      "handler": "handle_admin_citizenship_delete",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/admins",
+      "pattern": "/api/admin/admins",
+      "module": "routes.core",
+      "handler": "handle_admin_admins",
+      "kind": "PRIVATE_READ_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/permissions-list",
+      "pattern": "/api/admin/permissions-list",
+      "module": "routes.core",
+      "handler": "handle_permissions_list",
+      "kind": "IDENTITY_ONLY"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/set-permissions",
+      "pattern": "/api/admin/set-permissions",
+      "module": "routes.core",
+      "handler": "handle_admin_set_permissions",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/reports",
+      "pattern": "/api/admin/reports",
+      "module": "routes.core",
+      "handler": "handle_admin_reports",
+      "kind": "PRIVATE_READ_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/audit",
+      "pattern": "/api/admin/audit",
+      "module": "routes.core",
+      "handler": "handle_admin_audit",
+      "kind": "PRIVATE_READ_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/change-password",
+      "pattern": "/api/admin/change-password",
+      "module": "routes.core",
+      "handler": "handle_admin_change_password",
+      "kind": "CREDENTIAL_CHANGE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/upload",
+      "pattern": "/api/admin/upload",
+      "module": "routes.core",
+      "handler": "handle_admin_upload",
+      "kind": "FILE_SCOPE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/notification-positions/read",
+      "pattern": "/api/admin/notification-positions/{operation:read|save}",
+      "module": "routes.notification_positions",
+      "handler": "handle_matrix",
+      "kind": "PRIVATE_READ_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/notification-positions/save",
+      "pattern": "/api/admin/notification-positions/{operation:read|save}",
+      "module": "routes.notification_positions",
+      "handler": "handle_matrix",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/stoplists-draft/read",
+      "pattern": "/api/admin/stoplists-draft/{operation:read|validate|list|save|readiness|source-identity|common-gate-off|operator-transport|derived-operator-transport|direct-tls-probe|legacy-tls-compatibility|legacy-tls-strict-preflight}",
+      "module": "routes.stoplists_draft",
+      "handler": "handle_draft",
+      "kind": "PRIVATE_READ_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/stoplists-draft/validate",
+      "pattern": "/api/admin/stoplists-draft/{operation:read|validate|list|save|readiness|source-identity|common-gate-off|operator-transport|derived-operator-transport|direct-tls-probe|legacy-tls-compatibility|legacy-tls-strict-preflight}",
+      "module": "routes.stoplists_draft",
+      "handler": "handle_draft",
+      "kind": "PRIVATE_READ_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/stoplists-draft/list",
+      "pattern": "/api/admin/stoplists-draft/{operation:read|validate|list|save|readiness|source-identity|common-gate-off|operator-transport|derived-operator-transport|direct-tls-probe|legacy-tls-compatibility|legacy-tls-strict-preflight}",
+      "module": "routes.stoplists_draft",
+      "handler": "handle_draft",
+      "kind": "PRIVATE_READ_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/stoplists-draft/save",
+      "pattern": "/api/admin/stoplists-draft/{operation:read|validate|list|save|readiness|source-identity|common-gate-off|operator-transport|derived-operator-transport|direct-tls-probe|legacy-tls-compatibility|legacy-tls-strict-preflight}",
+      "module": "routes.stoplists_draft",
+      "handler": "handle_draft",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/stoplists-draft/readiness",
+      "pattern": "/api/admin/stoplists-draft/{operation:read|validate|list|save|readiness|source-identity|common-gate-off|operator-transport|derived-operator-transport|direct-tls-probe|legacy-tls-compatibility|legacy-tls-strict-preflight}",
+      "module": "routes.stoplists_draft",
+      "handler": "handle_draft",
+      "kind": "PROVIDER_OR_OUTBOX_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/stoplists-draft/source-identity",
+      "pattern": "/api/admin/stoplists-draft/{operation:read|validate|list|save|readiness|source-identity|common-gate-off|operator-transport|derived-operator-transport|direct-tls-probe|legacy-tls-compatibility|legacy-tls-strict-preflight}",
+      "module": "routes.stoplists_draft",
+      "handler": "handle_draft",
+      "kind": "PROVIDER_OR_OUTBOX_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/stoplists-draft/common-gate-off",
+      "pattern": "/api/admin/stoplists-draft/{operation:read|validate|list|save|readiness|source-identity|common-gate-off|operator-transport|derived-operator-transport|direct-tls-probe|legacy-tls-compatibility|legacy-tls-strict-preflight}",
+      "module": "routes.stoplists_draft",
+      "handler": "handle_draft",
+      "kind": "PROVIDER_OR_OUTBOX_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/stoplists-draft/operator-transport",
+      "pattern": "/api/admin/stoplists-draft/{operation:read|validate|list|save|readiness|source-identity|common-gate-off|operator-transport|derived-operator-transport|direct-tls-probe|legacy-tls-compatibility|legacy-tls-strict-preflight}",
+      "module": "routes.stoplists_draft",
+      "handler": "handle_draft",
+      "kind": "PROVIDER_OR_OUTBOX_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/stoplists-draft/derived-operator-transport",
+      "pattern": "/api/admin/stoplists-draft/{operation:read|validate|list|save|readiness|source-identity|common-gate-off|operator-transport|derived-operator-transport|direct-tls-probe|legacy-tls-compatibility|legacy-tls-strict-preflight}",
+      "module": "routes.stoplists_draft",
+      "handler": "handle_draft",
+      "kind": "PROVIDER_OR_OUTBOX_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/stoplists-draft/direct-tls-probe",
+      "pattern": "/api/admin/stoplists-draft/{operation:read|validate|list|save|readiness|source-identity|common-gate-off|operator-transport|derived-operator-transport|direct-tls-probe|legacy-tls-compatibility|legacy-tls-strict-preflight}",
+      "module": "routes.stoplists_draft",
+      "handler": "handle_draft",
+      "kind": "PROVIDER_OR_OUTBOX_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/stoplists-draft/legacy-tls-compatibility",
+      "pattern": "/api/admin/stoplists-draft/{operation:read|validate|list|save|readiness|source-identity|common-gate-off|operator-transport|derived-operator-transport|direct-tls-probe|legacy-tls-compatibility|legacy-tls-strict-preflight}",
+      "module": "routes.stoplists_draft",
+      "handler": "handle_draft",
+      "kind": "PROVIDER_OR_OUTBOX_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/stoplists-draft/legacy-tls-strict-preflight",
+      "pattern": "/api/admin/stoplists-draft/{operation:read|validate|list|save|readiness|source-identity|common-gate-off|operator-transport|derived-operator-transport|direct-tls-probe|legacy-tls-compatibility|legacy-tls-strict-preflight}",
+      "module": "routes.stoplists_draft",
+      "handler": "handle_draft",
+      "kind": "PROVIDER_OR_OUTBOX_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/academy/courses",
+      "pattern": "/api/admin/academy/courses",
+      "module": "routes.academy",
+      "handler": "handle_admin_academy_courses",
+      "kind": "PRIVATE_READ_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/academy/course/save",
+      "pattern": "/api/admin/academy/course/save",
+      "module": "routes.academy",
+      "handler": "handle_admin_academy_course_save",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/academy/course/delete",
+      "pattern": "/api/admin/academy/course/delete",
+      "module": "routes.academy",
+      "handler": "handle_admin_academy_course_delete",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/academy/lesson/save",
+      "pattern": "/api/admin/academy/lesson/save",
+      "module": "routes.academy",
+      "handler": "handle_admin_academy_lesson_save",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/academy/lesson/delete",
+      "pattern": "/api/admin/academy/lesson/delete",
+      "module": "routes.academy",
+      "handler": "handle_admin_academy_lesson_delete",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/academy/question/save",
+      "pattern": "/api/admin/academy/question/save",
+      "module": "routes.academy",
+      "handler": "handle_admin_academy_question_save",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/academy/question/delete",
+      "pattern": "/api/admin/academy/question/delete",
+      "module": "routes.academy",
+      "handler": "handle_admin_academy_question_delete",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/vendor-reviews/scope",
+      "pattern": "/api/admin/vendor-reviews/{op:scope|read|save|test|enable|disable|snapshot|dispatch|source|cards|aggregate|rearm|territories}",
+      "module": "routes.vendor_reviews",
+      "handler": "handle",
+      "kind": "PRIVATE_READ_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/vendor-reviews/read",
+      "pattern": "/api/admin/vendor-reviews/{op:scope|read|save|test|enable|disable|snapshot|dispatch|source|cards|aggregate|rearm|territories}",
+      "module": "routes.vendor_reviews",
+      "handler": "handle",
+      "kind": "PRIVATE_READ_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/vendor-reviews/save",
+      "pattern": "/api/admin/vendor-reviews/{op:scope|read|save|test|enable|disable|snapshot|dispatch|source|cards|aggregate|rearm|territories}",
+      "module": "routes.vendor_reviews",
+      "handler": "handle",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/vendor-reviews/test",
+      "pattern": "/api/admin/vendor-reviews/{op:scope|read|save|test|enable|disable|snapshot|dispatch|source|cards|aggregate|rearm|territories}",
+      "module": "routes.vendor_reviews",
+      "handler": "handle",
+      "kind": "PROVIDER_OR_OUTBOX_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/vendor-reviews/enable",
+      "pattern": "/api/admin/vendor-reviews/{op:scope|read|save|test|enable|disable|snapshot|dispatch|source|cards|aggregate|rearm|territories}",
+      "module": "routes.vendor_reviews",
+      "handler": "handle",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/vendor-reviews/disable",
+      "pattern": "/api/admin/vendor-reviews/{op:scope|read|save|test|enable|disable|snapshot|dispatch|source|cards|aggregate|rearm|territories}",
+      "module": "routes.vendor_reviews",
+      "handler": "handle",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/vendor-reviews/snapshot",
+      "pattern": "/api/admin/vendor-reviews/{op:scope|read|save|test|enable|disable|snapshot|dispatch|source|cards|aggregate|rearm|territories}",
+      "module": "routes.vendor_reviews",
+      "handler": "handle",
+      "kind": "PROVIDER_OR_OUTBOX_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/vendor-reviews/dispatch",
+      "pattern": "/api/admin/vendor-reviews/{op:scope|read|save|test|enable|disable|snapshot|dispatch|source|cards|aggregate|rearm|territories}",
+      "module": "routes.vendor_reviews",
+      "handler": "handle",
+      "kind": "PROVIDER_OR_OUTBOX_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/vendor-reviews/source",
+      "pattern": "/api/admin/vendor-reviews/{op:scope|read|save|test|enable|disable|snapshot|dispatch|source|cards|aggregate|rearm|territories}",
+      "module": "routes.vendor_reviews",
+      "handler": "handle",
+      "kind": "PROVIDER_OR_OUTBOX_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/vendor-reviews/cards",
+      "pattern": "/api/admin/vendor-reviews/{op:scope|read|save|test|enable|disable|snapshot|dispatch|source|cards|aggregate|rearm|territories}",
+      "module": "routes.vendor_reviews",
+      "handler": "handle",
+      "kind": "PRIVATE_READ_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/vendor-reviews/aggregate",
+      "pattern": "/api/admin/vendor-reviews/{op:scope|read|save|test|enable|disable|snapshot|dispatch|source|cards|aggregate|rearm|territories}",
+      "module": "routes.vendor_reviews",
+      "handler": "handle",
+      "kind": "PRIVATE_READ_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/vendor-reviews/rearm",
+      "pattern": "/api/admin/vendor-reviews/{op:scope|read|save|test|enable|disable|snapshot|dispatch|source|cards|aggregate|rearm|territories}",
+      "module": "routes.vendor_reviews",
+      "handler": "handle",
+      "kind": "PROVIDER_OR_OUTBOX_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/vendor-reviews/territories",
+      "pattern": "/api/admin/vendor-reviews/{op:scope|read|save|test|enable|disable|snapshot|dispatch|source|cards|aggregate|rearm|territories}",
+      "module": "routes.vendor_reviews",
+      "handler": "handle",
+      "kind": "PRIVATE_READ_HELD"
+    },
+    {
+      "method": "GET",
+      "path": "/admin/vendor-reviews",
+      "pattern": "/admin/vendor-reviews",
+      "module": "routes.vendor_reviews",
+      "handler": "page",
+      "kind": "MODULE_PAGE_OR_ASSET_HELD"
+    },
+    {
+      "method": "GET",
+      "path": "/admin-vendor-reviews.js",
+      "pattern": "/admin-vendor-reviews.js",
+      "module": "routes.vendor_reviews",
+      "handler": "script",
+      "kind": "MODULE_PAGE_OR_ASSET_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/yandex-ratings/scope",
+      "pattern": "/api/admin/yandex-ratings/{op:scope|read|save_mapping|save_schedule|test|enable|disable|snapshot|preview|correction_preview|correct_ratings|recovery_preview|recover_report}",
+      "module": "routes.yandex_ratings",
+      "handler": "handle",
+      "kind": "PRIVATE_READ_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/yandex-ratings/read",
+      "pattern": "/api/admin/yandex-ratings/{op:scope|read|save_mapping|save_schedule|test|enable|disable|snapshot|preview|correction_preview|correct_ratings|recovery_preview|recover_report}",
+      "module": "routes.yandex_ratings",
+      "handler": "handle",
+      "kind": "PRIVATE_READ_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/yandex-ratings/save_mapping",
+      "pattern": "/api/admin/yandex-ratings/{op:scope|read|save_mapping|save_schedule|test|enable|disable|snapshot|preview|correction_preview|correct_ratings|recovery_preview|recover_report}",
+      "module": "routes.yandex_ratings",
+      "handler": "handle",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/yandex-ratings/save_schedule",
+      "pattern": "/api/admin/yandex-ratings/{op:scope|read|save_mapping|save_schedule|test|enable|disable|snapshot|preview|correction_preview|correct_ratings|recovery_preview|recover_report}",
+      "module": "routes.yandex_ratings",
+      "handler": "handle",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/yandex-ratings/test",
+      "pattern": "/api/admin/yandex-ratings/{op:scope|read|save_mapping|save_schedule|test|enable|disable|snapshot|preview|correction_preview|correct_ratings|recovery_preview|recover_report}",
+      "module": "routes.yandex_ratings",
+      "handler": "handle",
+      "kind": "PROVIDER_OR_OUTBOX_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/yandex-ratings/enable",
+      "pattern": "/api/admin/yandex-ratings/{op:scope|read|save_mapping|save_schedule|test|enable|disable|snapshot|preview|correction_preview|correct_ratings|recovery_preview|recover_report}",
+      "module": "routes.yandex_ratings",
+      "handler": "handle",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/yandex-ratings/disable",
+      "pattern": "/api/admin/yandex-ratings/{op:scope|read|save_mapping|save_schedule|test|enable|disable|snapshot|preview|correction_preview|correct_ratings|recovery_preview|recover_report}",
+      "module": "routes.yandex_ratings",
+      "handler": "handle",
+      "kind": "BUSINESS_WRITE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/yandex-ratings/snapshot",
+      "pattern": "/api/admin/yandex-ratings/{op:scope|read|save_mapping|save_schedule|test|enable|disable|snapshot|preview|correction_preview|correct_ratings|recovery_preview|recover_report}",
+      "module": "routes.yandex_ratings",
+      "handler": "handle",
+      "kind": "PROVIDER_OR_OUTBOX_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/yandex-ratings/preview",
+      "pattern": "/api/admin/yandex-ratings/{op:scope|read|save_mapping|save_schedule|test|enable|disable|snapshot|preview|correction_preview|correct_ratings|recovery_preview|recover_report}",
+      "module": "routes.yandex_ratings",
+      "handler": "handle",
+      "kind": "PRIVATE_READ_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/yandex-ratings/correction_preview",
+      "pattern": "/api/admin/yandex-ratings/{op:scope|read|save_mapping|save_schedule|test|enable|disable|snapshot|preview|correction_preview|correct_ratings|recovery_preview|recover_report}",
+      "module": "routes.yandex_ratings",
+      "handler": "handle",
+      "kind": "PRIVATE_READ_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/yandex-ratings/correct_ratings",
+      "pattern": "/api/admin/yandex-ratings/{op:scope|read|save_mapping|save_schedule|test|enable|disable|snapshot|preview|correction_preview|correct_ratings|recovery_preview|recover_report}",
+      "module": "routes.yandex_ratings",
+      "handler": "handle",
+      "kind": "PROVIDER_OR_OUTBOX_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/yandex-ratings/recovery_preview",
+      "pattern": "/api/admin/yandex-ratings/{op:scope|read|save_mapping|save_schedule|test|enable|disable|snapshot|preview|correction_preview|correct_ratings|recovery_preview|recover_report}",
+      "module": "routes.yandex_ratings",
+      "handler": "handle",
+      "kind": "PRIVATE_READ_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/yandex-ratings/recover_report",
+      "pattern": "/api/admin/yandex-ratings/{op:scope|read|save_mapping|save_schedule|test|enable|disable|snapshot|preview|correction_preview|correct_ratings|recovery_preview|recover_report}",
+      "module": "routes.yandex_ratings",
+      "handler": "handle",
+      "kind": "PROVIDER_OR_OUTBOX_HELD"
+    },
+    {
+      "method": "GET",
+      "path": "/admin/yandex-ratings",
+      "pattern": "/admin/yandex-ratings",
+      "module": "routes.yandex_ratings",
+      "handler": "page",
+      "kind": "MODULE_PAGE_OR_ASSET_HELD"
+    },
+    {
+      "method": "GET",
+      "path": "/admin-yandex-ratings.js",
+      "pattern": "/admin-yandex-ratings.js",
+      "module": "routes.yandex_ratings",
+      "handler": "script",
+      "kind": "MODULE_PAGE_OR_ASSET_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/yandex-collectors/scope",
+      "pattern": "/api/admin/yandex-collectors/{op:scope|list|mint|revoke}",
+      "module": "routes.yandex_collector",
+      "handler": "handle_manage",
+      "kind": "PRIVATE_READ_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/yandex-collectors/list",
+      "pattern": "/api/admin/yandex-collectors/{op:scope|list|mint|revoke}",
+      "module": "routes.yandex_collector",
+      "handler": "handle_manage",
+      "kind": "PRIVATE_READ_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/yandex-collectors/mint",
+      "pattern": "/api/admin/yandex-collectors/{op:scope|list|mint|revoke}",
+      "module": "routes.yandex_collector",
+      "handler": "handle_manage",
+      "kind": "CREDENTIAL_CHANGE_HELD"
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/yandex-collectors/revoke",
+      "pattern": "/api/admin/yandex-collectors/{op:scope|list|mint|revoke}",
+      "module": "routes.yandex_collector",
+      "handler": "handle_manage",
+      "kind": "CREDENTIAL_CHANGE_HELD"
+    },
+    {
+      "method": "GET",
+      "path": "/admin-yandex-collector.js",
+      "pattern": "/admin-yandex-collector.js",
+      "module": "routes.yandex_collector",
+      "handler": "script",
+      "kind": "MODULE_PAGE_OR_ASSET_HELD"
+    }
+  ],
+  "identity_only": true,
+  "business_writes": false,
+  "provider_calls": false,
+  "legacy_login": false,
+  "public_ingress": false
+}

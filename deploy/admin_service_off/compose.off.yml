@@ -1,0 +1,21 @@
+# OFF: explicit profile, exact reviewed image, private Unix ingress only.
+services:
+  admin:
+    image: ${WOKKER_ADMIN_REVIEWED_IMAGE:?exact reviewed image required}
+    profiles: ["admin-off"]
+    user: "10009:11009"
+    network_mode: none
+    read_only: true
+    restart: "no"
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 64
+    mem_limit: 512m
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    volumes:
+      - /mnt/wokker-db-secure/socket:/mnt/wokker-db-secure/socket:ro
+      - /run/wokker-admin-private-receipt-v1:/run/wokker-admin-private-receipt-v1:ro
+      - /run/wokker-admin-private-v1:/run/wokker-admin-private-v1:rw
+      - /run/wokker-admin-management-status-v1:/run/wokker-admin-management-status-v1:ro
+    command: ["--receipt","/run/wokker-admin-private-receipt-v1/receipt.json"]

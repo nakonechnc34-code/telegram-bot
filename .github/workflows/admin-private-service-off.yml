@@ -1,0 +1,81 @@
+name: Original Admin separate private service OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/admin_service_off/**'
+      - 'scripts/admin_private_session_role_off.sql'
+      - '.github/workflows/admin-private-service-off.yml'
+permissions: {contents: read}
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: pip install -r requirements.txt aiohttp==3.13.3 psycopg2-binary==2.9.13 playwright==1.57.0
+      - run: python -m playwright install --with-deps chromium
+      - run: |
+          set -euo pipefail
+          PYTHONPATH=deploy/admin_service_off:deploy/closed_portal_owner_off:. python -B deploy/admin_service_off/test_admin_identity_off.py
+          PYTHONPATH=deploy/admin_service_off:deploy/closed_portal_owner_off:. python -B deploy/admin_service_off/test_admin_management_browser_off.py
+          python -m py_compile deploy/admin_service_off/runtime.py deploy/admin_service_off/launcher.py deploy/admin_service_off/admin_management_metrics_export_off.py
+          node --check deploy/admin_service_off/management.js
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WOKKER-Admin-Management-Mobile-Desktop-DEMO
+          path: admin-preview/*.png
+          retention-days: 7
+  role-image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - run: |
+          set -euo pipefail
+          image='postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57'
+          docker pull "$image"
+          c=$(docker run -d --network none --tmpfs=/mnt/wokker-db-secure:rw,nosuid,nodev,size=512m --entrypoint sh "$image" -ec 'mkdir -p /mnt/wokker-db-secure/pgdata /mnt/wokker-db-secure/socket; chown -R postgres:postgres /mnt/wokker-db-secure; chmod 700 /mnt/wokker-db-secure/pgdata; gosu postgres initdb -D /mnt/wokker-db-secure/pgdata -U postgres --auth-local=trust --auth-host=reject >/dev/null; exec gosu postgres postgres -D /mnt/wokker-db-secure/pgdata -c port=55432 -c listen_addresses= -c unix_socket_directories=/mnt/wokker-db-secure/socket')
+          trap 'docker rm -f -v "$c" >/dev/null' EXIT
+          for i in $(seq 1 60); do
+            if docker exec "$c" pg_isready -q -h /mnt/wokker-db-secure/socket -p 55432 -U postgres; then break; fi
+            sleep 1
+          done
+          pg() { docker exec -i "$c" psql -X -qAt -v ON_ERROR_STOP=1 -h /mnt/wokker-db-secure/socket -p 55432 -U postgres -d postgres "$@"; }
+          pg -f - < tests/native_employee_auth_off/stage_setup.sql
+          sys=$(pg -c 'SELECT system_identifier FROM pg_control_system()')
+          oid=$(pg -c "SELECT oid FROM pg_database WHERE datname=current_database()")
+          stage() { pg -v target_data_dir=/mnt/wokker-db-secure/pgdata -v target_db_oid="$oid" -v target_system_id="$sys" -v owner_smoke_pin="$(printf 'a%.0s' {1..64})" -v source_pin="$(printf 'b%.0s' {1..64})" "$@" -f - < scripts/final_freeze_native_employee_stage.sql; }
+          stage -v mode=review > /tmp/employee-review
+          pin=$(sed -n 's/^EMPLOYEE_STAGE_PLAN_SHA256=//p' /tmp/employee-review)
+          stage -v mode=stage -v approved_plan_pin="$pin" -v approval_receipt_pin="$(printf 'd%.0s' {1..64})" | grep -x EMPLOYEE_STAGE_APPLIED_OFF_FOUR_NOLOGIN_NO_HBA
+          source_pin=$(sha256sum scripts/admin_private_session_role_off.sql | cut -d' ' -f1)
+          admin() { pg -v target_data_dir=/mnt/wokker-db-secure/pgdata -v target_db_oid="$oid" -v target_system_id="$sys" -v source_pin="$source_pin" "$@" -f - < scripts/admin_private_session_role_off.sql; }
+          admin -v mode=review>/tmp/admin-review
+          grep -x ADMIN_SESSION_REVIEW_OK_NO_DDL /tmp/admin-review
+          pin=$(sed -n 's/^ADMIN_SESSION_PLAN_SHA256=//p' /tmp/admin-review)
+          if admin -v mode=stage -v approved_plan_pin="$(printf 'c%.0s' {1..64})" -v approval_receipt_pin="$(printf 'd%.0s' {1..64})"; then exit 1; fi
+          test "$(pg -c "SELECT count(*) FROM pg_roles WHERE rolname='wokker_native_admin_session'")" = 0
+          admin -v mode=stage -v approved_plan_pin="$pin" -v approval_receipt_pin="$(printf 'd%.0s' {1..64})" | grep -x ADMIN_SESSION_STAGE_OFF_ONE_NOLOGIN_RESOLVE_ONLY
+          pg -f - < deploy/admin_service_off/test_admin_role.sql | grep -x ADMIN_SESSION_ROLE_PG17_EXISTING_RESOLVER_ONLY_OK
+          docker build -t admin-source-fixture -f - . <<'DOCKER'
+          FROM python:3.12-slim
+          WORKDIR /app
+          COPY requirements.txt /app/
+          RUN pip install --no-cache-dir -r requirements.txt
+          COPY . /app/
+          DOCKER
+          docker build --build-arg WOKKER_SOURCE_IMAGE=admin-source-fixture -t admin-private-fixture -f deploy/admin_service_off/Dockerfile .
+          test "$(docker image inspect --format '{{.Config.User}}' admin-private-fixture)" = 10009:11009
+          set +e
+          out=$(docker run --rm --network none --read-only --cap-drop ALL --security-opt=no-new-privileges admin-private-fixture)
+          code=$?
+          set -e
+          test "$code" = 78
+          test "$out" = ADMIN_PRIVATE_OFF
+          echo ADMIN_SEPARATE_CONTAINER_OFF_NO_PUBLIC_PORTS_OK

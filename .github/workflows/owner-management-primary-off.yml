@@ -1,0 +1,20 @@
+name: Owner management primary composition review OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/owner_management_primary_off/**'
+      - '.github/workflows/owner-management-primary-off.yml'
+permissions: {contents: read}
+jobs:
+  source-review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - run: |
+          PYTHONPATH=deploy/owner_management_primary_off python -B deploy/owner_management_primary_off/test_management_profile_review.py
+          python -m py_compile deploy/owner_management_primary_off/*.py

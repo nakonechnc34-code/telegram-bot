@@ -23,6 +23,13 @@ class Release(unittest.TestCase):
             self.assertEqual(a.stage(root,r)["state"],"ROLLED_BACK_FIXTURE")
             with self.assertRaises(RuntimeError):a.execute_fixture(root,r,ex,True)
             self.assertTrue(all(k=="sales" for k,v in ex.events))
+    def test_success_only_target_updated(self):
+        r=a.recognize(self.q["tag"],self.ap,self.fetch)
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);os.chmod(root,0o700);a.stage(root,r)
+            old="sha256:"+"d"*64;ex=a.FixtureExecutor({"sales":old,"core":old,"orders":old})
+            self.assertEqual(a.execute_fixture(root,r,ex,True),"APPLIED_FIXTURE")
+            self.assertEqual(ex.services["sales"],self.q["image_digest"]);self.assertEqual(ex.services["core"],old);self.assertEqual(ex.services["orders"],old)
     def test_bad_approval_release_and_ci_denied(self):
         for mutation in (dict(manifest_sha256="1"*64),dict(image_digest="sha256:"+"1"*64),dict(expires_unix=0),dict(fixture_only=False)):
             with self.assertRaises(RuntimeError):a.recognize(self.q["tag"],dict(self.ap,**mutation),self.fetch)

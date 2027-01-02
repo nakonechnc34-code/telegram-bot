@@ -2,16 +2,16 @@
   "format": "WOKKER_STAGE_ONLY_PUBLIC_BUNDLE_V2",
   "repo": "nakonechnc34-code/telegram-bot",
   "pr": 1190,
-  "commit": "c1362380e01e93fef0e63aa1f3c0e1cdc0df0106",
+  "commit": "7b7a6de5c56b7645504acb44f1a9a648d7447323",
   "ci": {
-    "53292923828": [
+    "53293418848": [
       "source-review"
     ]
   },
   "files": {
-    "deploy/owner_management_primary_off/management_profile_review.py": "353b82dd413c71aef1268db73322b9de656beae8d028f45b2859a909df691b56",
-    "deploy/owner_management_primary_off/management_primary_restart_guard.py": "98068d13561a682b21df45d821430c2782c1178c155d8be1d6a9a50343256bee",
-    "deploy/owner_management_primary_off/management_sales_supervisor.py": "8828ed9be2ceb36145402a4a7ed32c1a38e7ef95608dc12b8180258e9ef6fa00",
-    "deploy/owner_management_primary_off/management_release_off.py": "0b40116db34601f1d8e98b366a3f89ac4122ea95d93b26e4162fd6757c942560"
+    "deploy/owner_management_primary_off/management_profile_review.py": "7f5fe06bb33800b28ea4abf195817b8e53dd0ee3350542f197e238204592ff1a",
+    "deploy/owner_management_primary_off/management_primary_restart_guard.py": "273ddd0513721035ff82b786ccbc28195640d2342b698e4c59679bf33f833bb1",
+    "deploy/owner_management_primary_off/management_sales_supervisor.py": "788400828ba60715da460e134df003bce93c7ac0c0413be3fa9309c235f65a53",
+    "deploy/owner_management_primary_off/management_release_off.py": "714351ba452f852c282ca57c85dfa3959fa913a246b9c4b7cae52fd57983f2f4"
   }
 }

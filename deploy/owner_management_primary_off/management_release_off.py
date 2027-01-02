@@ -32,7 +32,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ReadWritePaths=/run
-ExecStart=/root/wokkerctl export-status
+ExecStart=/usr/bin/python3 -I -B /root/wokkerctl export-status
 ExecStart=/usr/bin/python3 -B {STATE}/profile-source/admin_management_metrics_export_off.py --approved-export
 """.encode()
 TIMER_BODY=b"""[Unit]

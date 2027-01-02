@@ -43,6 +43,14 @@ def recognize(tag,approval,fetch):
     q=manifest(b);need(q["tag"]==tag and all(q[k]==approval[k] for k in ("commit","image_digest","approval_reference")))
     ci=ci_verify(q,fetch)
     return dict(format="WOKKER_RECOGNIZED_RELEASE_OFF_V1",manifest=q,manifest_sha256=sha(b),ci=ci,release_id=rev["id"],approval_sha256=sha(enc(approval)),execution_allowed=False,activation_allowed=False)
+def verify_bundle(receipt,base=BASE):
+    q=receipt["manifest"];key=q["source_bundle_sha256"];p=folder(base/("bundle-"+key));folder(p/"source")
+    from wokkerctl_off import parse_bundle
+    mb=raw(p/"manifest.json",100000);bundle=parse_bundle(mb);need(sha(enc(bundle))==key and bundle["commit"]==q["commit"] and bundle["pr"]==q["pr"] and bundle["ci"]==q["ci"])
+    ci=raw(p/"ci.json",100000);proof=dec(raw(p/"staged.json",10000))
+    need(proof["format"]=="WOKKER_PUBLIC_BUNDLE_STAGED_OFF_V1" and proof["manifest_sha256"]==key and proof["ci_sha256"]==sha(ci) and proof["execution_allowed"] is proof["activation_allowed"] is False and proof["files"]==len(bundle["files"]))
+    for path,digest in bundle["files"].items():need(sha(raw(p/"source"/path))==digest)
+    return True
 def ledger(root):
     p=root/"ledger.json"
     if not p.exists():return {}
@@ -85,7 +93,7 @@ def main():
     fd=os.open(root/"release.lock",os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600)
     try:
         s=os.fstat(fd);need(s.st_uid==0 and stat.S_ISREG(s.st_mode) and stat.S_IMODE(s.st_mode)==0o600 and s.st_nlink==1);fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        approval=dec(raw(Path(v.approval),10000));r=recognize(v.tag,approval,PrivateGithub(v.token_file));stage(root,r)
+        approval=dec(raw(Path(v.approval),10000));r=recognize(v.tag,approval,PrivateGithub(v.token_file));verify_bundle(r);stage(root,r)
         print("WOKKER_RELEASE_RECOGNIZED_STAGED_OFF",v.tag,r["manifest_sha256"])
     finally:os.close(fd)
 if __name__=="__main__":

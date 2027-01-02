@@ -7,7 +7,7 @@ HOT_BLOB="545ba4827d78e4f715afd40652b282c03156aa47"
 OLD_GUARD=Path("/mnt/wokker-db-secure/employee-full-sales-web-v2/full_sales_entry_restart_guard.py")
 OLD_GUARD_BLOB="43e3ce8fe5d4c10cdaf7529f1af735df8b29b969"
 REVIEW_STATE=Path("/mnt/wokker-db-secure/employee-owner-management-v1")
-SOURCE_RUNTIME=REVIEW_STATE/"public_employee_management_runtime.py"
+SOURCE_RUNTIME=REVIEW_STATE/"profile-source"/"public_employee_management_runtime.py"
 MOUNT_SOURCE="/run/wokker-portal-management-source-v1"
 MOUNT_PROJECTION="/run/wokker-portal-management-status-v1"
 FIVE=("/management","/management.css","/management.js","/api/portal/owner/management/status","/api/portal/owner/management/metrics")
@@ -27,7 +27,7 @@ def overlay_args(a):
     a=list(a);old="/run/public_employee_guest_composed_runtime.py";new="/run/public_employee_management_runtime.py"
     need(a.count(old)==1 and a.count("--entrypoint")==1 and a.count("--read-only")==1 and a[a.index("--network")+1]=="none")
     a[a.index(old)]=new;i=a.index("--entrypoint")
-    a[i:i]=["-v",str(SOURCE_RUNTIME)+":"+new+":ro","-v",MOUNT_SOURCE+":"+MOUNT_SOURCE+":ro","-v",MOUNT_PROJECTION+":"+MOUNT_PROJECTION+":ro"]
+    a[i:i]=["-v",str(SOURCE_RUNTIME)+":"+new+":ro","-v",str(REVIEW_STATE/"owner-source")+":"+MOUNT_SOURCE+":ro","-v",MOUNT_PROJECTION+":"+MOUNT_PROJECTION+":ro"]
     binds=[x.rsplit(":",2)[1] for j,x in enumerate(a) if j and a[j-1]=="-v"];need(len(binds)==len(set(binds)))
     return a
 def module(p,name):
@@ -44,8 +44,8 @@ def check(source):
     # No credential material or container args emitted. Existing user and
     # core drain proof/rollback still separately required for actual release.
     result={"format":"WOKKER_OWNER_MANAGEMENT_COMPOSED_PROFILE_REVIEW_V1","source_blobs":SOURCE_BLOBS,"old_caddy_sha256":sha(old),"new_caddy_sha256":sha(files["Caddyfile.employee-management"]),"primary_container_id":primary,"sidecar_container_id":side,"old_mount_count":a.count("-v"),"new_mount_count":new.count("-v"),"primary_image_id":im["local_config_id"],"old_primary_profile_sha256":sha(json.dumps(a,separators=(",",":")).encode()),"new_primary_profile_sha256":sha(json.dumps(new,separators=(",",":")).encode()),"provider_calls":False,"business_writes":False,"activation_allowed":False,"needs_successor_guards":True}
-    print(json.dumps(result,sort_keys=True,separators=(",",":")))
+    return result,hot,q,prior,o,guard,gg,gq,aa,aq,ui,bb
 if __name__=="__main__":
     try:
-        p=argparse.ArgumentParser();p.add_argument("--source-dir",required=True);v=p.parse_args();check(Path(v.source_dir))
+        p=argparse.ArgumentParser();p.add_argument("--source-dir",required=True);v=p.parse_args();print(json.dumps(check(Path(v.source_dir))[0],sort_keys=True,separators=(",",":")))
     except Exception:print("HOLD_OWNER_MANAGEMENT_COMPOSED_PROFILE",flush=True);raise SystemExit(78) from None

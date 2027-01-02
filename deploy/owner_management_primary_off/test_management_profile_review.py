@@ -1,4 +1,8 @@
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+import management_primary_restart_guard as guard
+import management_release_off as release
 from pathlib import Path
 from management_profile_review import *
 class Tests(unittest.TestCase):
@@ -12,4 +16,20 @@ class Tests(unittest.TestCase):
         self.assertIn("/run/public_employee_management_runtime.py",new)
         self.assertIn("/old:/run/public_employee_guest_composed_runtime.py:ro",new)
         with self.assertRaises(RuntimeError):overlay_args(old+["--read-only"])
+    def test_exact_runtime_args(self):
+        old=["docker","run","--read-only","--network","none","-v","/old:/run/public_employee_guest_held_runtime.py:ro","--entrypoint","python","image","/run/public_employee_guest_held_runtime.py"]
+        g=SimpleNamespace(args_guest=lambda *a:list(old))
+        base=list(old);i=base.index("--entrypoint");base[i:i]=["-v",str(guard.STATE/guard.PRIMARY_RUNTIME)+":/run/"+guard.PRIMARY_RUNTIME+":ro"];base[-1]="/run/"+guard.PRIMARY_RUNTIME
+        self.assertEqual(guard.primary_args(g,None,None,None,None,{"plan":{}},True),overlay_args(base))
+    def test_core_drain_failclosed(self):
+        for state in (b"ActiveState=active\nSubState=running\n",b"ActiveState=failed\nSubState=failed\n"):
+            with patch.object(release,"cmd",return_value=SimpleNamespace(stdout=state)):
+                with self.assertRaises(RuntimeError):release.core_held()
+        with patch.object(release,"cmd",return_value=SimpleNamespace(stdout=b"ActiveState=inactive\nSubState=dead\n")):release.core_held()
+    def test_exact_confirmation_before_stage(self):
+        p={"x":"test"};row=[p]+[None]*16
+        a=SimpleNamespace(approved_plan=release.sha(release.canon(p)),review_receipt="/review",approval_ref="test-ref")
+        with patch.object(release,"collect",return_value=row),patch.object(release,"raw",return_value=release.canon({"plan":p,"plan_pin":a.approved_plan})),patch.object(release.sys.stdin,"isatty",return_value=True),patch.object(release.sys.stdout,"isatty",return_value=True),patch("builtins.input",return_value="2"),patch.object(release,"stage") as stage:
+            with self.assertRaises(RuntimeError):release.activate(a)
+            stage.assert_not_called()
 if __name__=="__main__":unittest.main()

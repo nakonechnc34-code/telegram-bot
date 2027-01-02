@@ -1,4 +1,5 @@
 import unittest
+import subprocess,sys
 from types import SimpleNamespace
 from unittest.mock import patch
 import management_primary_restart_guard as guard
@@ -39,4 +40,18 @@ class Tests(unittest.TestCase):
         with patch.object(supervisor,"context",return_value=context),patch.object(supervisor,"raw",side_effect=FileNotFoundError):
             with self.assertRaises(FileNotFoundError):supervisor.worker_run()
         m.docker.assert_not_called()
+    def test_root_exporter_without_third_party(self):
+        code="""import sys
+sys.path.insert(0,sys.argv[1])
+import admin_management_metrics_export_off as e
+import owner_management_status_donor as d
+from datetime import datetime,timezone
+stamp=datetime.now(timezone.utc).isoformat()
+q=dict(format="WOKKER_MANAGEMENT_STATUS_V1",observed_at=stamp,units={k:dict(active="active",sub="running",result="success") for k in d.UNITS},releases={"sales-static-assets-v1":"APPLIED"},recent_marker_counts={k:None for k in d.MARKERS},management_write_api=False,provider_calls=False)
+assert d.validate(q)==q
+assert "aiohttp" not in sys.modules and "psycopg2" not in sys.modules
+print("ROOT_STDLIB_EXPORTER_IMPORT_AND_STATUS_SCHEMA_OK")
+"""
+        r=subprocess.run([sys.executable,"-S","-c",code,str(Path(__file__).parent.resolve())],capture_output=True,text=True,check=True)
+        self.assertIn("ROOT_STDLIB_EXPORTER_IMPORT_AND_STATUS_SCHEMA_OK",r.stdout)
 if __name__=="__main__":unittest.main()

@@ -5,8 +5,6 @@ No separate authentication source or broad admin role aliases.
 import json,os,stat
 from datetime import datetime,timezone
 from pathlib import Path
-from aiohttp import web
-from psycopg2.extras import RealDictRow
 FILE=Path("/run/wokker-management-status-v1/status.json")
 HEADERS={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer"}
 UNITS={"portal","sales_web","sales_reader","core"}
@@ -40,8 +38,10 @@ def read():
         b=f.read(10001);need(len(b)==s.st_size)
     return validate(json.loads(b,object_pairs_hook=pairs))
 def owner(user,owner_user_id,staff):
+    from psycopg2.extras import RealDictRow
     return type(user) in (dict,RealDictRow) and type(owner_user_id)is int and owner_user_id>0 and type(user.get("user_id"))is int and user["user_id"]==owner_user_id and user.get("is_super_admin") is True and user.get("is_blocked") is False and user.get("is_fired") is False and staff(user)
 def mount(app,owner_user_id,*,enabled=False):
+    from aiohttp import web
     if enabled is not True:raise RuntimeError("HOLD_MANAGEMENT_STATUS_OFF")
     need(type(owner_user_id)is int and owner_user_id>0)
     path="/api/portal/owner/management/status"

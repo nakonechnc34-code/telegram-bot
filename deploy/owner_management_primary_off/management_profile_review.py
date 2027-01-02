@@ -1,13 +1,13 @@
 """OFF exact #1166/#1170 owner management overlay review; no release execution."""
 import argparse,hashlib,importlib.util,json,os,stat,sys
 from pathlib import Path
-SOURCE_BLOBS={"Caddyfile.old-exact":"5b7413de5399a15876b4397d395f9e521ef1cab6","public_employee_management_runtime.py":"6a97d602fbb9a67a2cb7e480610bedae3e830c7d","owner_management_status_donor.py":"c56ba7fdba42bbcaad4c7d4904daffd4ed33ee6e","admin_management_status.py":"077033bd6ba720cc16d98a2daf6733317ca86d88","admin_management_metrics_schema.py":"6e24c93250730fceb6ae9211cb670e64930885f5","admin_management_metrics_export_off.py":"2aa5c56d892ee5b1c671d3941d8c37609d2b6305","management.html":"0158bd0ac2e8eef26a7d534e46a9dabd344bb9b0","management.css":"7c6e453d998753c2a7588769e04565decd17c6d1","management.js":"514dbcddb8ab572b952b5369abcd40c4d01bbce7","Caddyfile.employee-management":"74304fdd29cf104620edc65231dfd4f9ff05dc55"}
+SOURCE_BLOBS={"Caddyfile.old-exact":"5b7413de5399a15876b4397d395f9e521ef1cab6","public_employee_management_runtime.py":"c70333252b7ffda9e46bee285fc1ae4497b5a9d5","owner_management_status_donor.py":"031eef833b9f7602b056b0952cf57b53d74dccf7","admin_management_status.py":"077033bd6ba720cc16d98a2daf6733317ca86d88","admin_management_metrics_schema.py":"6e24c93250730fceb6ae9211cb670e64930885f5","admin_management_metrics_export_off.py":"2aa5c56d892ee5b1c671d3941d8c37609d2b6305","management.html":"0158bd0ac2e8eef26a7d534e46a9dabd344bb9b0","management.css":"7c6e453d998753c2a7588769e04565decd17c6d1","management.js":"514dbcddb8ab572b952b5369abcd40c4d01bbce7","Caddyfile.employee-management":"74304fdd29cf104620edc65231dfd4f9ff05dc55"}
 HOT=Path("/mnt/wokker-db-secure/employee-sales-static-assets-hotfix-v1/sales_static_assets_hotfix_off.py")
 HOT_BLOB="545ba4827d78e4f715afd40652b282c03156aa47"
 OLD_GUARD=Path("/mnt/wokker-db-secure/employee-full-sales-web-v2/full_sales_entry_restart_guard.py")
 OLD_GUARD_BLOB="43e3ce8fe5d4c10cdaf7529f1af735df8b29b969"
 REVIEW_STATE=Path("/mnt/wokker-db-secure/employee-owner-management-v1")
-SOURCE_RUNTIME=REVIEW_STATE/"public_employee_management_runtime.py"
+SOURCE_RUNTIME=REVIEW_STATE/"profile-source"/"public_employee_management_runtime.py"
 MOUNT_SOURCE="/run/wokker-portal-management-source-v1"
 MOUNT_PROJECTION="/run/wokker-portal-management-status-v1"
 FIVE=("/management","/management.css","/management.js","/api/portal/owner/management/status","/api/portal/owner/management/metrics")
@@ -27,7 +27,7 @@ def overlay_args(a):
     a=list(a);old="/run/public_employee_guest_composed_runtime.py";new="/run/public_employee_management_runtime.py"
     need(a.count(old)==1 and a.count("--entrypoint")==1 and a.count("--read-only")==1 and a[a.index("--network")+1]=="none")
     a[a.index(old)]=new;i=a.index("--entrypoint")
-    a[i:i]=["-v",str(SOURCE_RUNTIME)+":"+new+":ro","-v",MOUNT_SOURCE+":"+MOUNT_SOURCE+":ro","-v",MOUNT_PROJECTION+":"+MOUNT_PROJECTION+":ro"]
+    a[i:i]=["-v",str(SOURCE_RUNTIME)+":"+new+":ro","-v",str(REVIEW_STATE/"owner-source")+":"+MOUNT_SOURCE+":ro","-v",MOUNT_PROJECTION+":"+MOUNT_PROJECTION+":ro"]
     binds=[x.rsplit(":",2)[1] for j,x in enumerate(a) if j and a[j-1]=="-v"];need(len(binds)==len(set(binds)))
     return a
 def module(p,name):
@@ -44,8 +44,8 @@ def check(source):
     # No credential material or container args emitted. Existing user and
     # core drain proof/rollback still separately required for actual release.
     result={"format":"WOKKER_OWNER_MANAGEMENT_COMPOSED_PROFILE_REVIEW_V1","source_blobs":SOURCE_BLOBS,"old_caddy_sha256":sha(old),"new_caddy_sha256":sha(files["Caddyfile.employee-management"]),"primary_container_id":primary,"sidecar_container_id":side,"old_mount_count":a.count("-v"),"new_mount_count":new.count("-v"),"primary_image_id":im["local_config_id"],"old_primary_profile_sha256":sha(json.dumps(a,separators=(",",":")).encode()),"new_primary_profile_sha256":sha(json.dumps(new,separators=(",",":")).encode()),"provider_calls":False,"business_writes":False,"activation_allowed":False,"needs_successor_guards":True}
-    print(json.dumps(result,sort_keys=True,separators=(",",":")))
+    return result,hot,q,prior,o,guard,gg,gq,aa,aq,ui,bb
 if __name__=="__main__":
     try:
-        p=argparse.ArgumentParser();p.add_argument("--source-dir",required=True);v=p.parse_args();check(Path(v.source_dir))
+        p=argparse.ArgumentParser();p.add_argument("--source-dir",required=True);v=p.parse_args();print(json.dumps(check(Path(v.source_dir))[0],sort_keys=True,separators=(",",":")))
     except Exception:print("HOLD_OWNER_MANAGEMENT_COMPOSED_PROFILE",flush=True);raise SystemExit(78) from None

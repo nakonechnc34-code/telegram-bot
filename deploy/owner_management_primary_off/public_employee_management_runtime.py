@@ -39,7 +39,7 @@ async def anonymous_shadow_only(request,handler):
         return web.Response(status=403,headers={"Cache-Control":"no-store"})
     return await handler(request)
 MANAGEMENT=Path("/run/wokker-portal-management-source-v1")
-MANAGEMENT_BLOBS={"owner_management_status_donor.py":"c56ba7fdba42bbcaad4c7d4904daffd4ed33ee6e","admin_management_status.py":"077033bd6ba720cc16d98a2daf6733317ca86d88","admin_management_metrics_schema.py":"6e24c93250730fceb6ae9211cb670e64930885f5","management.html":"0158bd0ac2e8eef26a7d534e46a9dabd344bb9b0","management.css":"7c6e453d998753c2a7588769e04565decd17c6d1","management.js":"514dbcddb8ab572b952b5369abcd40c4d01bbce7"}
+MANAGEMENT_BLOBS={"owner_management_status_donor.py":"031eef833b9f7602b056b0952cf57b53d74dccf7","admin_management_status.py":"077033bd6ba720cc16d98a2daf6733317ca86d88","admin_management_metrics_schema.py":"6e24c93250730fceb6ae9211cb670e64930885f5","management.html":"0158bd0ac2e8eef26a7d534e46a9dabd344bb9b0","management.css":"7c6e453d998753c2a7588769e04565decd17c6d1","management.js":"514dbcddb8ab572b952b5369abcd40c4d01bbce7"}
 def management_mount(app):
     d=MANAGEMENT.lstat();need(MANAGEMENT.resolve()==MANAGEMENT and stat.S_ISDIR(d.st_mode) and d.st_uid==0 and d.st_gid==UID and stat.S_IMODE(d.st_mode)==0o750)
     need({p.name for p in MANAGEMENT.iterdir()}==set(MANAGEMENT_BLOBS)|{"owner.json"})

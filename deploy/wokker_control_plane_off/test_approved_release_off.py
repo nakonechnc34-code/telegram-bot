@@ -30,6 +30,19 @@ class Release(unittest.TestCase):
             old="sha256:"+"d"*64;ex=a.FixtureExecutor({"sales":old,"core":old,"orders":old})
             self.assertEqual(a.execute_fixture(root,r,ex,True),"APPLIED_FIXTURE")
             self.assertEqual(ex.services["sales"],self.q["image_digest"]);self.assertEqual(ex.services["core"],old);self.assertEqual(ex.services["orders"],old)
+    def test_source_bundle_proof_required_and_bytes_rechecked(self):
+        from wokkerctl_off import write
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d);os.chmod(base,0o700);b=b"fixture source"
+            bundle=dict(format="WOKKER_STAGE_ONLY_PUBLIC_BUNDLE_V2",repo=a.REPO,commit=self.q["commit"],pr=self.q["pr"],ci=self.q["ci"],files={"db.py":sha(b)})
+            key=sha(enc(bundle));q=dict(self.q,source_bundle_sha256=key)
+            p=base/("bundle-"+key);p.mkdir(mode=0o700);(p/"source").mkdir(mode=0o700)
+            write(p/"manifest.json",enc(bundle));write(p/"ci.json",b"fixture ci")
+            write(p/"staged.json",enc(dict(format="WOKKER_PUBLIC_BUNDLE_STAGED_OFF_V1",manifest_sha256=key,ci_sha256=sha(b"fixture ci"),execution_allowed=False,activation_allowed=False,files=1)))
+            write(p/"source"/"db.py",b)
+            self.assertTrue(a.verify_bundle(dict(manifest=q),base))
+            (p/"source"/"db.py").write_bytes(b"tamper")
+            with self.assertRaises(RuntimeError):a.verify_bundle(dict(manifest=q),base)
     def test_bad_approval_release_and_ci_denied(self):
         for mutation in (dict(manifest_sha256="1"*64),dict(image_digest="sha256:"+"1"*64),dict(expires_unix=0),dict(fixture_only=False)):
             with self.assertRaises(RuntimeError):a.recognize(self.q["tag"],dict(self.ap,**mutation),self.fetch)

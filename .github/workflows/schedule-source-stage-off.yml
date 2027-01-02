@@ -1,0 +1,32 @@
+name: Schedule immutable source and isolated OFF image
+on:
+  pull_request:
+    paths:
+      - 'deploy/closed_portal_owner_off/schedule_stage_artifact.py'
+      - '.github/workflows/schedule-source-stage-off.yml'
+permissions: {contents: read}
+concurrency:
+  group: schedule-source-stage-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  context-and-off:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: |
+          set -euxo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          git fetch --depth=1 origin 1dcbed1988b2705103eae4b5e581ea693e484721
+          context="$RUNNER_TEMP/schedule-off"
+          python -B deploy/closed_portal_owner_off/schedule_stage_artifact.py --repo . --out "$context"
+          test "$(find "$context" -type f | wc -l)" = 9
+          if python -B deploy/closed_portal_owner_off/schedule_stage_artifact.py --repo . --out "$context"; then exit 1; fi
+          docker build --build-arg READER_UID=10007 -t schedule-reader:off -f "$context/deploy/attendance_schedule_read_off/Dockerfile" "$context"
+          test "$(docker inspect -f '{{.Config.User}}' schedule-reader:off)" = "10007"
+          rc=0
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --pids-limit 50 --memory=256m --cpus=1 schedule-reader:off || rc=$?
+          test "$rc" = 78

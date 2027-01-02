@@ -1,4 +1,8 @@
+import sys
 import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "deploy/closed_portal_owner_off"))
 from employee_personal_read_peer import bound,profile_payload,directory_payload
 class Peer(unittest.TestCase):
     def test_exact_self_only(self):

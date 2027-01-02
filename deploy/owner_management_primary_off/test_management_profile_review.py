@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 import management_primary_restart_guard as guard
 import management_release_off as release
+import management_sales_supervisor as supervisor
 from pathlib import Path
 from management_profile_review import *
 class Tests(unittest.TestCase):
@@ -32,4 +33,10 @@ class Tests(unittest.TestCase):
         with patch.object(release,"collect",return_value=row),patch.object(release,"raw",return_value=release.canon({"plan":p,"plan_pin":a.approved_plan})),patch.object(release.sys.stdin,"isatty",return_value=True),patch.object(release.sys.stdout,"isatty",return_value=True),patch("builtins.input",return_value="2"),patch.object(release,"stage") as stage:
             with self.assertRaises(RuntimeError):release.activate(a)
             stage.assert_not_called()
+    def test_missing_worker_during_rollout_not_recreated(self):
+        from unittest.mock import Mock
+        m=Mock();context=(None,None,None,Mock(),None,None,None,None,None,m,{},None)
+        with patch.object(supervisor,"context",return_value=context),patch.object(supervisor,"raw",side_effect=FileNotFoundError):
+            with self.assertRaises(FileNotFoundError):supervisor.worker_run()
+        m.docker.assert_not_called()
 if __name__=="__main__":unittest.main()

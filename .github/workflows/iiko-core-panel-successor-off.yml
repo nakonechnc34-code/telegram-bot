@@ -1,0 +1,22 @@
+name: CORE persistent exact owner management cohort OFF
+on:
+  pull_request:
+    paths:
+      - 'deploy/iiko_core_off/core_standing_coexist_owner_management_off.py'
+      - 'deploy/iiko_core_off/core_combined_sales_persistent_panel_host_off.py'
+      - 'deploy/iiko_core_off/test_core_standing_coexist_owner_management_off.py'
+      - '.github/workflows/iiko-core-panel-successor-off.yml'
+permissions:
+  contents: read
+jobs:
+  exact:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact source and negative overlay contract
+        run: |
+          python -B deploy/iiko_core_off/test_core_standing_coexist_owner_management_off.py
+          sudo -n python3 -B deploy/iiko_core_off/test_core_persistent_successor_chain_off.py

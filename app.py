@@ -526,6 +526,10 @@ async def handle_admin_css(request):
     )
 
 
+async def handle_dompurify_js(request):
+    return await _send_static_file("purify.min.js", "application/javascript")
+
+
 async def handle_admin_js(request):
     data, mtime = _serve_file(
         "admin.js",
@@ -614,7 +618,13 @@ async def handle_timesheet_js(request):
 
 
 async def handle_portal_icon(request):
-    return await _send_static_file(request.match_info["filename"], "image/png")
+    icons = {name: name for name in (
+        "portal-icon-192.png", "portal-icon-512.png", "portal-icon-maskable-512.png"
+    )}
+    filename = icons.get(request.match_info["filename"])
+    if filename is None:
+        raise web.HTTPNotFound()
+    return await _send_static_file(filename, "image/png")
 
 
 async def handle_portal_mobile_manifest(request):
@@ -723,20 +733,10 @@ async def handle_download(request):
     if not user or user.get("is_fired"):
         return web.Response(status=403, text="Forbidden")
 
-    filename = request.match_info.get('filename')
-    safe_filename = os.path.basename(filename)
-
+    from utils.upload_paths import upload_file
     base_dir = "/data" if os.path.exists("/data") else os.path.dirname(os.path.abspath(__file__))
-    upload_dir = os.path.join(base_dir, "uploads")
-    filepath = os.path.join(upload_dir, safe_filename)
-
-    real_upload_dir = os.path.realpath(upload_dir)
-    real_filepath = os.path.realpath(filepath)
-    if not real_filepath.startswith(real_upload_dir + os.sep):
-        logging.warning(f"Path traversal attempt: {filename}")
-        return web.Response(status=403, text="Forbidden")
-
-    if not os.path.exists(filepath):
+    filepath = upload_file(os.path.join(base_dir, "uploads"), request.match_info.get("filename"))
+    if filepath is None:
         return web.Response(status=404, text="File not found")
 
     return web.FileResponse(filepath)
@@ -830,8 +830,11 @@ async def handle_orders_page(request):
 
 async def handle_orders_asset(request):
     asset = request.match_info["asset"]
-    mime = {"css": "text/css", "js": "application/javascript"}[asset]
-    response = await _send_static_file(f"procurement.{asset}", mime)
+    filename, mime = {
+        "css": ("procurement.css", "text/css"),
+        "js": ("procurement.js", "application/javascript"),
+    }[asset]
+    response = await _send_static_file(filename, mime)
     response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -848,6 +851,7 @@ app.router.add_get("/schedule.js", handle_schedule_js)
 app.router.add_get("/admin", handle_admin_page)
 app.router.add_get("/admin/", handle_admin_page)
 app.router.add_get("/admin.css", handle_admin_css)
+app.router.add_get("/purify.min.js", handle_dompurify_js)
 app.router.add_get("/admin.js", handle_admin_js)
 app.router.add_get("/admin-stoplists-draft.js", handle_admin_stoplists_draft_js)
 app.router.add_get("/admin-soft-depth.css", handle_admin_soft_depth_css)

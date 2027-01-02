@@ -56,7 +56,10 @@ async def original_document(request, key):
     if key == "staff" and request.query.get("view") not in {"team", "legacy"}:
         filename = "employee-workspace.html"
     raw = (_DIRECTORY / filename).read_text(encoding="utf-8")
-    mode = "timesheet" if key == "time" else key
+    mode = {
+        "staff": "staff", "academy": "academy", "orders": "orders", "sales": "sales",
+        "time": "timesheet", "schedule": "schedule", "control": "control", "admin": "admin",
+    }[key]
     raw = raw.replace("<head>", f'<head><meta name="wokker-portal" content="{mode}">\n', 1)
     if workspace:
         # Match the existing Sales JS hook, but leave the continuation through

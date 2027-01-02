@@ -1705,30 +1705,42 @@ let _tableHeaders = [];
 let _tableRows = [];
 const STANDARD_GROUPS = ['Пищевая Безопасность', 'Касса', 'Горячий цех', 'Холодный цех', 'Общее'];
 
+// DOMPurify 3.5.3 is served locally. Keep this list aligned with utils/security.py.
 function cleanHTML(html) {
     if (!html) return '';
-    let clean = String(html);
-    clean = clean.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
-    clean = clean.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '');
-    clean = clean.replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe>/gi, '');
-    clean = clean.replace(/<object\b[^>]*>[\s\S]*?<\/object>/gi, '');
-    clean = clean.replace(/<embed\b[^>]*\/?>/gi, '');
-    clean = clean.replace(/<form\b[^>]*>[\s\S]*?<\/form>/gi, '');
-    clean = clean.replace(/\s+on\w+\s*=\s*"[^"]*"/gi, '');
-    clean = clean.replace(/\s+on\w+\s*=\s*'[^']*'/gi, '');
-    clean = clean.replace(/\s+on\w+\s*=\s*[^\s>]+/gi, '');
-    clean = clean.replace(/href\s*=\s*["']?\s*javascript:[^"'\s>]*/gi, 'href="#"');
-    clean = clean.replace(/src\s*=\s*["']?\s*javascript:[^"'\s>]*/gi, '');
-    clean = clean.replace(/<meta[^>]*>/gi, '');
-    clean = clean.replace(/<link[^>]*>/gi, '');
-    clean = clean.replace(/\s*(class|id)="[^"]*"/gi, '');
-    return clean.trim();
+    if (!window.DOMPurify?.isSupported) throw new Error('Не удалось загрузить защиту редактора');
+    const fragment = DOMPurify.sanitize(String(html), {
+        ALLOWED_TAGS: 'p br strong b i em u ul ol li h1 h2 h3 h4 h5 h6 table thead tbody tr th td blockquote a span div img font'.split(' '),
+        ALLOWED_ATTR: 'href rel colspan rowspan src alt width height color style'.split(' '),
+        ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false, RETURN_DOM_FRAGMENT: true
+    });
+    const properties = ['color','background-color','font-size','font-weight','font-style',
+        'font-family','text-align','text-decoration','line-height','white-space','margin',
+        'margin-top','margin-bottom','padding','padding-left','text-indent'];
+    for (const el of fragment.querySelectorAll('[style]')) {
+        const values = properties.map(name => [name, el.style.getPropertyValue(name)]);
+        el.removeAttribute('style');
+        for (const [name, value] of values) {
+            if (value && !/[<>\\]|url\s*\(|expression\s*\(|var\s*\(|@import/i.test(value)) el.style.setProperty(name, value);
+        }
+    }
+    for (const img of fragment.querySelectorAll('img[src]')) {
+        if (!/^(?:https?:\/\/|\/(?!\/))/i.test(img.getAttribute('src'))) img.removeAttribute('src');
+    }
+    const box = document.createElement('div');
+    box.append(fragment);
+    return box.innerHTML.trim();
 }
 
 // Convert Word clipboard class-based text colors into inline styles before insertion.
 function preserveStandardClipboardColors(html) {
     if (!html || !/<style\b/i.test(html)) return html;
-    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const doc = DOMPurify.sanitize(html, {
+        RETURN_DOM_FRAGMENT: true, FORCE_BODY: true,
+        ALLOWED_TAGS: 'style p br strong b i em u ul ol li h1 h2 h3 h4 h5 h6 table thead tbody tr th td blockquote a span div img font'.split(' '),
+        ALLOWED_ATTR: ['class','style','color','href','src','alt','width','height','colspan','rowspan'],
+        ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false
+    });
     const colors = new Map();
     doc.querySelectorAll('style').forEach(style => {
         const ruleRe = /([^{}]+)\{([^{}]*)\}/g;
@@ -1738,18 +1750,20 @@ function preserveStandardClipboardColors(html) {
             if (!declaration) continue;
             match[1].split(',').forEach(selector => {
                 selector = selector.trim();
-                const classMatch = selector.match(/^(?:[a-zA-Z][\\w-]*)?\\.([a-zA-Z_][\\w-]*)$/);
+                const classMatch = selector.match(/^(?:[a-zA-Z][\w-]*)?\.([a-zA-Z_][\w-]*)$/);
                 if (classMatch) colors.set(classMatch[1], declaration[1]);
             });
         }
         style.remove();
     });
-    doc.body.querySelectorAll('*').forEach(el => {
+    doc.querySelectorAll('*').forEach(el => {
         for (const cls of el.classList) {
             if (colors.has(cls) && !el.style.color) el.style.color = colors.get(cls);
         }
     });
-    return doc.body.innerHTML;
+    const box = document.createElement('div');
+    box.append(doc);
+    return box.innerHTML;
 }
 
 function bindStandardDocxImport() {
@@ -1796,7 +1810,7 @@ function bindStandardRichPaste() {
     if (!editor) return;
     editor.addEventListener('paste', event => {
         const html = event.clipboardData?.getData('text/html') || '';
-        if (!/<style\b/i.test(html)) return;
+        if (!html) return;
         event.preventDefault();
         document.execCommand('insertHTML', false, cleanHTML(preserveStandardClipboardColors(html)));
     });
@@ -1805,7 +1819,11 @@ function bindStandardRichPaste() {
 function parsePastedTableData(rawText, htmlData) {
     if (htmlData && htmlData.includes('<table')) {
         try {
-            const doc = new DOMParser().parseFromString(htmlData, 'text/html');
+            const doc = DOMPurify.sanitize(htmlData, {
+                RETURN_DOM_FRAGMENT: true,
+                ALLOWED_TAGS: ['table','thead','tbody','tfoot','tr','th','td','br'],
+                ALLOWED_ATTR: [], ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false
+            });
             const trs = Array.from(doc.querySelectorAll('tr'));
             const parsed = trs.map(tr => Array.from(tr.querySelectorAll('th, td')).map(c => (c.textContent || '').trim()));
             if (parsed.length > 0 && parsed[0].length > 0) {

@@ -9,6 +9,8 @@ on:
       - 'tests/test_direct_database_tls.py'
       - '.github/workflows/legacy-pool-verified-tls.yml'
   workflow_dispatch:
+permissions:
+  contents: read
 jobs:
   isolated:
     runs-on: ubuntu-24.04

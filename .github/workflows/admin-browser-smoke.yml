@@ -6,6 +6,8 @@ on:
       - 'tests/browser/**'
       - '.github/workflows/admin-browser-smoke.yml'
   workflow_dispatch:
+permissions:
+  contents: read
 jobs:
   chromium-smoke:
     runs-on: ubuntu-24.04

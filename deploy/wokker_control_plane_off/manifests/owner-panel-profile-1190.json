@@ -1,0 +1,23 @@
+{
+  "format": "WOKKER_STAGE_ONLY_PUBLIC_BUNDLE_V2",
+  "repo": "nakonechnc34-code/telegram-bot",
+  "pr": 1190,
+  "commit": "7b7a6de5c56b7645504acb44f1a9a648d7447323",
+  "ci": {
+    "53293418848": [
+      "source-review"
+    ]
+  },
+  "files": {
+    "deploy/owner_management_primary_off/Caddyfile.old-exact": "9f2c698aabd240b1a637b5903c296aa219b340ec78782b76ffdc662ac040d3c2",
+    "deploy/owner_management_primary_off/public_employee_management_runtime.py": "c8931c02187f97930fe504c6624e673743c4c7be9cfbee43e435aa6b877676d9",
+    "deploy/owner_management_primary_off/owner_management_status_donor.py": "85c483140653eb09852a6ed83ddf1ef12835e5b6d2b4c6b18604f5f13d297695",
+    "deploy/owner_management_primary_off/admin_management_status.py": "3945ac61fb49e0b47bd0e0cf3dcf013859df54f6d2739d0fa73cc110c5b4ce6f",
+    "deploy/owner_management_primary_off/admin_management_metrics_schema.py": "1c136c6750f36b981b9960637499bef4785311084d7a3b365de95718b9acbdb3",
+    "deploy/owner_management_primary_off/admin_management_metrics_export_off.py": "c45ac64491124a3edadaf23a8c4f393cd150e18760b1ff6e48873801f7c69f7f",
+    "deploy/owner_management_primary_off/management.html": "854f54e84eaf46b8d963f6eb02dc7001f96d2b7f5c94edca13f2daae187387d7",
+    "deploy/owner_management_primary_off/management.css": "a68478fad3e85101f9d3acf177f1f5fbd229facc2575a987d669490f75cde118",
+    "deploy/owner_management_primary_off/management.js": "b1ae41831bfd811b48359537dddbab367b0ca096f91ea8e15ba4fca865ae5f98",
+    "deploy/owner_management_primary_off/Caddyfile.employee-management": "d6e3fed10461ab9924b2abd0237a7f1b67de390da8ee49e4d051a3eb0aec7acd"
+  }
+}
